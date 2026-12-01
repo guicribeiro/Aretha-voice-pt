@@ -1,0 +1,1047 @@
+﻿#requires -version 5.1
+<#
+  Voice PT - ditado local global para Windows.
+  Alt+A inicia/para a gravacao. Alt+X cancela.
+  Todo o audio e a transcricao ficam na maquina (ffmpeg + whisper.cpp).
+  Nada de audio ou texto transcrito vai para o log.
+  v2.2.0-beta.1
+#>
+param(
+  [string]$TranscribeFile,
+  [switch]$ListDevices,
+  [switch]$Status,
+  [switch]$Stop
+)
+
+$ErrorActionPreference = 'Continue'
+$script:base = Split-Path -Parent $MyInvocation.MyCommand.Path
+$instanceHash = [System.Security.Cryptography.SHA256]::Create()
+try {
+  $instanceBytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($script:base).ToLowerInvariant())
+  $instanceId = ([BitConverter]::ToString($instanceHash.ComputeHash($instanceBytes)) -replace '-', '').Substring(0, 16)
+} finally { $instanceHash.Dispose() }
+$script:mutexName = 'Local\VoicePTListener_' + $instanceId
+$script:stopEventName = 'Local\VoicePTStop_' + $instanceId
+$script:readyEventName = 'Local\VoicePTReady_' + $instanceId
+
+if ($Stop) {
+  try {
+    $stopSignal = [System.Threading.EventWaitHandle]::OpenExisting($script:stopEventName)
+    $stopSignal.Set() | Out-Null
+    $stopSignal.Dispose()
+    Write-Output 'stop_requested=true'
+  } catch {
+    Write-Output 'stop_requested=false'
+  }
+  exit 0
+}
+
+$isDiagnostic = [bool]($TranscribeFile -or $ListDevices -or $Status)
+if (-not $isDiagnostic) {
+  $created = $false
+  $script:mutex = New-Object System.Threading.Mutex($true, $script:mutexName, [ref]$created)
+  if (-not $created) { exit 0 }
+  $eventCreated = $false
+  $script:stopSignal = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $script:stopEventName, [ref]$eventCreated)
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class VoiceHotkeyWin {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MSG { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int pt_x; public int pt_y; public uint lPrivate; }
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+  [DllImport("user32.dll", SetLastError=true)] public static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint min, uint max, uint removeMsg);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+'@
+
+$script:data        = if ($env:VOICE_PT_DATA_DIR) { $env:VOICE_PT_DATA_DIR } else { $script:base }
+$null = New-Item -ItemType Directory -Path $script:data -Force
+$script:ffmpeg      = Join-Path $script:base 'ffmpeg\node_modules\ffmpeg-static\ffmpeg.exe'
+$script:whisper     = Join-Path $script:base 'whisper\Release\whisper-cli.exe'
+$script:whisperSrv  = Join-Path $script:base 'whisper\Release\whisper-server.exe'
+$script:eventLog    = Join-Path $script:data 'events-global.jsonl'
+$script:cfgPath     = Join-Path $script:data 'config.json'
+$script:baseModel   = Join-Path $script:data 'ggml-base.bin'
+$script:smallModel  = Join-Path $script:data 'ggml-small-q5_1.bin'
+$script:vadModel    = Join-Path $script:data 'ggml-silero-v5.1.2.bin'
+  $script:version     = '2.2.0-beta.1'
+
+$script:cfg = @{
+  device           = 'auto'
+  language         = 'pt'
+  model            = 'small-q5_1'
+  threads          = 0
+  maxSeconds       = 180
+  minSeconds       = 0.7
+  recordHotkey     = 'alt+a'
+  cancelHotkey     = 'alt+x'
+  engine           = 'server'
+  serverPort       = 18090
+  vad              = $true
+  vocabulary       = @('OpenCode')
+  silenceGate      = $true
+  restoreClipboard = $false
+  deliveryMode     = 'preview'
+  audioFilter      = 'highpass=f=80'
+  readyTimeoutMs   = 2500
+  warmup           = $true
+  keepRecordings   = $false
+  testSource       = ''
+}
+
+$script:state          = 'idle'
+$script:proc           = $null
+$script:job            = $null
+$script:jobKind        = $null
+$script:jobOut         = $null
+$script:jobErr         = $null
+$script:jobOutTask     = $null
+$script:jobErrTask     = $null
+$script:jobErrText     = ''
+$script:warm           = $null
+$script:warmDir        = $null
+$script:warmed         = $false
+$script:warmDeadline   = [DateTime]::MinValue
+$script:warmKillAt     = [DateTime]::MinValue
+$script:jobDeadline    = [DateTime]::MinValue
+$script:dir            = $null
+$script:wav            = $null
+$script:progress       = $null
+$script:targetHwnd     = [IntPtr]::Zero
+$script:stopHwnd       = [IntPtr]::Zero
+$script:ignoreUntil    = [DateTime]::MinValue
+$script:stopDeadline   = [DateTime]::MinValue
+$script:readyDeadline  = [DateTime]::MinValue
+$script:startedAt      = [DateTime]::MinValue
+$script:audioSeconds   = 0
+$script:icon           = $null
+$script:server         = $null
+$script:serverPort     = 0
+$script:running        = $true
+$script:configError    = ''
+$script:serverFailures = 0
+
+function Write-Log([string]$event) {
+  try {
+    $line = @{
+      timestamp = (Get-Date).ToString('o')
+      event = $event
+    } | ConvertTo-Json -Compress
+    Add-Content -Path $script:eventLog -Value $line -Encoding UTF8 -ErrorAction Stop
+  } catch {}
+}
+
+function Notify([string]$text) {
+  if (-not $script:icon) { return }
+  try { $script:icon.ShowBalloonTip(3000, 'Voice PT', $text, [System.Windows.Forms.ToolTipIcon]::Info) } catch {}
+}
+
+function Play-Ready { try { [System.Media.SystemSounds]::Asterisk.Play() } catch {} }
+function Play-Stop  { try { [System.Media.SystemSounds]::Beep.Play() } catch {} }
+
+function To-Bool($value, [bool]$default) {
+  if ($value -is [bool]) { return $value }
+  if ($value -is [string]) {
+    if ($value -match '^(?i:true|1|yes|sim|on)$') { return $true }
+    if ($value -match '^(?i:false|0|no|nao|off)$') { return $false }
+  }
+  return $default
+}
+
+function Clamp-Int($value, [int]$min, [int]$max, [int]$default) {
+  try {
+    $v = [int]$value
+    if ($v -lt $min -or $v -gt $max) { return $default }
+    return $v
+  } catch { return $default }
+}
+
+if (Test-Path -LiteralPath $script:cfgPath) {
+  try {
+    $user = Get-Content -Path $script:cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($key in @($script:cfg.Keys)) {
+      if ($user.PSObject.Properties.Name -contains $key) { $script:cfg[$key] = $user.$key }
+    }
+  } catch {
+    $script:configError = 'invalid'
+    Write-Log 'config.error'
+  }
+}
+
+if ($script:cfg.vocabulary -is [string]) { $script:cfg.vocabulary = @($script:cfg.vocabulary) }
+if (-not $script:cfg.vocabulary) { $script:cfg.vocabulary = @() }
+if (-not $script:cfg.language) { $script:cfg.language = 'pt' }
+if ($script:cfg.engine -notin @('server', 'cli')) { $script:cfg.engine = 'server' }
+$script:cfg.vad              = To-Bool $script:cfg.vad $true
+$script:cfg.silenceGate      = To-Bool $script:cfg.silenceGate $true
+$script:cfg.restoreClipboard = To-Bool $script:cfg.restoreClipboard $false
+$script:cfg.deliveryMode     = if ([string]$script:cfg.deliveryMode -in @('preview', 'paste')) { [string]$script:cfg.deliveryMode } else { 'preview' }
+$script:cfg.warmup           = To-Bool $script:cfg.warmup $true
+$script:cfg.keepRecordings   = To-Bool $script:cfg.keepRecordings $false
+$script:cfg.maxSeconds       = Clamp-Int $script:cfg.maxSeconds 5 600 180
+$script:cfg.serverPort       = Clamp-Int $script:cfg.serverPort 1024 65535 18090
+$script:cfg.readyTimeoutMs   = Clamp-Int $script:cfg.readyTimeoutMs 500 10000 2500
+try { $script:cfg.minSeconds = [double]$script:cfg.minSeconds } catch { $script:cfg.minSeconds = 0.7 }
+if ($script:cfg.minSeconds -lt 0.2 -or $script:cfg.minSeconds -gt 5) { $script:cfg.minSeconds = 0.7 }
+
+function Resolve-ModelPath {
+  $m = [string]$script:cfg.model
+  if ([string]::IsNullOrWhiteSpace($m)) { $m = 'small-q5_1' }
+  if (Test-Path -LiteralPath $m) { return (Resolve-Path -LiteralPath $m).Path }
+  $configuredPath = Join-Path $script:data $m
+  if (Test-Path -LiteralPath $configuredPath) { return (Resolve-Path -LiteralPath $configuredPath).Path }
+  $file = ''
+  switch ($m.ToLowerInvariant()) {
+    'small-q5_1' { $file = 'ggml-small-q5_1.bin' }
+    'small'      { $file = 'ggml-small-q5_1.bin' }
+    'base'       { $file = 'ggml-base.bin' }
+  }
+  if ($file) {
+    $p = Join-Path $script:data $file
+    if (-not (Test-Path -LiteralPath $p)) { $p = Join-Path $script:base $file }
+    if (Test-Path -LiteralPath $p) { return $p }
+  }
+  if (Test-Path -LiteralPath $script:baseModel) { return $script:baseModel }
+  return $null
+}
+
+function Resolve-Threads {
+  $t = 0
+  try { $t = [int]$script:cfg.threads } catch { $t = 0 }
+  if ($t -le 0) { $t = [Math]::Min(12, [Environment]::ProcessorCount) }
+  if ($t -lt 1) { $t = 1 }
+  if ($t -gt 32) { $t = 32 }
+  return $t
+}
+
+function Build-Prompt {
+  $terms = @()
+  foreach ($item in @($script:cfg.vocabulary)) {
+    $value = ([string]$item).Trim() -replace '"', ''
+    if ($value) { $terms += $value }
+  }
+  if ($terms.Count -eq 0) { return '' }
+  $prompt = 'Portugues do Brasil. Termos: ' + ($terms -join ', ') + '.'
+  if ($prompt.Length -gt 220) { $prompt = $prompt.Substring(0, 220) }
+  return $prompt
+}
+
+function Get-KeySpec([string]$spec) {
+  $parts = ([string]$spec).ToLowerInvariant() -split '\+'
+  $flags = 0
+  if ($parts -contains 'alt')   { $flags = $flags -bor 0x0001 }
+  if ($parts -contains 'ctrl')  { $flags = $flags -bor 0x0002 }
+  if ($parts -contains 'shift') { $flags = $flags -bor 0x0004 }
+  $key = $parts | Where-Object { $_ -notin @('alt', 'ctrl', 'shift') } | Select-Object -First 1
+  if (-not $key) { return $null }
+  $vk = 0
+  if ($key.Length -eq 1) {
+    $vk = [int][char]::ToUpper($key[0])
+  } elseif ($key -match '^f([1-9]|1[0-2])$') {
+    $vk = 0x70 + [int]$Matches[1] - 1
+  } elseif ($key -eq 'space') {
+    $vk = 0x20
+  } else {
+    return $null
+  }
+  return @{ flags = ($flags -bor 0x4000); vk = $vk }
+}
+
+function Get-AudioDevices {
+  $list = New-Object System.Collections.Generic.List[string]
+  try {
+    $out = & $script:ffmpeg -hide_banner -list_devices true -f dshow -i dummy 2>&1
+    foreach ($line in @($out)) {
+      if ($line -match '"([^"]+)"\s+\(audio\)') { $list.Add($Matches[1]) }
+    }
+  } catch {}
+  return $list
+}
+
+function Normalize-DeviceName([string]$name) {
+  return ((($name -replace '^audio=', '') -replace '\(\d+-\s*', '(').Trim())
+}
+
+function Resolve-Device([string]$configured) {
+  $devices = Get-AudioDevices
+  if (-not $devices -or $devices.Count -eq 0) { return $configured }
+  $name = ($configured -replace '^audio=', '').Trim()
+  if ([string]::IsNullOrWhiteSpace($name) -or $name -eq 'auto') {
+    return ('audio=' + $devices[0])
+  }
+  $normalized = Normalize-DeviceName $name
+  foreach ($device in $devices) {
+    if ((Normalize-DeviceName $device) -eq $normalized) { return ('audio=' + $device) }
+  }
+  foreach ($device in $devices) {
+    if ($device -like "*$name*") { return ('audio=' + $device) }
+  }
+  Write-Log 'device.fallback'
+  return ('audio=' + $devices[0])
+}
+
+function Get-WavSeconds([string]$path) {
+  $stream = $null
+  $reader = $null
+  try {
+    $stream = [System.IO.File]::OpenRead($path)
+    $reader = New-Object System.IO.BinaryReader($stream)
+    if ([System.Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -ne 'RIFF') { return 0 }
+    $null = $reader.ReadUInt32()
+    if ([System.Text.Encoding]::ASCII.GetString($reader.ReadBytes(4)) -ne 'WAVE') { return 0 }
+    $bytesPerSecond = 0
+    $dataBytes = 0
+    while ($stream.Position + 8 -le $stream.Length) {
+      $chunk = [System.Text.Encoding]::ASCII.GetString($reader.ReadBytes(4))
+      $chunkSize = [long]$reader.ReadUInt32()
+      if ($chunkSize -gt ($stream.Length - $stream.Position)) { return 0 }
+      if ($chunk -eq 'fmt ' -and $chunkSize -ge 16) {
+        $formatStart = $stream.Position
+        $null = $reader.ReadUInt16()
+        $null = $reader.ReadUInt16()
+        $null = $reader.ReadUInt32()
+        $bytesPerSecond = $reader.ReadUInt32()
+        $stream.Position = $formatStart + $chunkSize
+      } elseif ($chunk -eq 'data') {
+        $dataBytes = $chunkSize
+      } else {
+        $stream.Position += $chunkSize
+      }
+      if (($chunkSize % 2) -ne 0 -and $stream.Position -lt $stream.Length) { $stream.Position++ }
+    }
+    if ($bytesPerSecond -le 0) { return 0 }
+    return [Math]::Round(($dataBytes / [double]$bytesPerSecond), 2)
+  } catch { return 0 } finally {
+    if ($reader) { $reader.Dispose() }
+    elseif ($stream) { $stream.Dispose() }
+  }
+}
+
+function Test-HasSpeech([string]$path) {
+  try {
+    $out = & $script:ffmpeg -hide_banner -i $path -af volumedetect -f null NUL 2>&1
+    $mean = $null
+    $max = $null
+    foreach ($line in @($out)) {
+      if ($line -match 'mean_volume:\s*(-?\d+(?:\.\d+)?) dB') { $mean = [double]$Matches[1] }
+      elseif ($line -match 'max_volume:\s*(-?\d+(?:\.\d+)?) dB') { $max = [double]$Matches[1] }
+    }
+    if ($null -eq $max) { return $true }
+    if ($max -lt -45) { return $false }
+    if ($null -ne $mean -and $mean -lt -55) { return $false }
+    return $true
+  } catch { return $true }
+}
+
+function Repair-Text([string]$value) {
+  $bad1 = [string][char]0x00C3
+  $bad2 = [string][char]0x00C2
+  if ($value.IndexOf($bad1) -ge 0 -or $value.IndexOf($bad2) -ge 0) {
+    try {
+      $bytes = [System.Text.Encoding]::GetEncoding('ISO-8859-1').GetBytes($value)
+      $fixed = [System.Text.Encoding]::UTF8.GetString($bytes)
+      if ($fixed.IndexOf($bad1) -lt 0 -and $fixed.IndexOf($bad2) -lt 0) { return $fixed }
+    } catch {}
+  }
+  return $value
+}
+
+function Clean-Text([string]$value) {
+  if (-not $value) { return '' }
+  $text = Repair-Text $value
+  $text = $text -replace "`e\[[0-?]*[ -/]*[@-~]", ''
+  $text = $text -replace '[\x00-\x08\x0b-\x1f\x7f]', ''
+  $text = $text -replace '\s+', ' '
+  return $text.Trim()
+}
+
+function Test-NoiseMarker([string]$text, [double]$seconds) {
+  if (-not $text) { return $true }
+  if ($text -match '^[\s\.\,\!\?\-\;:]+$') { return $true }
+  if ($text -match '^[\[\(].*[\]\)]$' -and $text -match 'm[uú]sica|music|sil[eê]ncio|silence|blank|aplauso|applause|ru[ií]do|noise|inaud[ií]vel|indistinct|legenda|subtitles?') { return $true }
+  return $false
+}
+
+function Find-FreePort([int]$start) {
+  for ($port = $start; $port -lt ($start + 20); $port++) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+      $client.Connect('127.0.0.1', $port)
+      $client.Close()
+    } catch {
+      $client.Close()
+      return $port
+    }
+  }
+  return $start
+}
+
+function Start-Server {
+  if ($script:cfg.engine -ne 'server') { return }
+  if (-not (Test-Path -LiteralPath $script:whisperSrv)) { Write-Log 'server.missing'; return }
+  if (-not $script:modelPath) { return }
+  $port = Find-FreePort ([int]$script:cfg.serverPort)
+  $argLine = '-m "' + $script:modelPath + '" -t ' + $script:threads + ' -l ' + $script:cfg.language
+  if ($script:useVad) { $argLine += ' --vad -vm "' + $script:vadModel + '"' }
+  if ($script:prompt) { $argLine += ' --prompt "' + $script:prompt + '"' }
+  $argLine += ' --host 127.0.0.1 --port ' + $port
+  $srvOut = Join-Path $script:base 'server.out.log'
+  $srvErr = Join-Path $script:base 'server.err.log'
+  foreach ($logPath in @($srvOut, $srvErr)) {
+    try {
+      if ((Test-Path -LiteralPath $logPath) -and (Get-Item -LiteralPath $logPath).Length -gt 262144) {
+        Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue
+      }
+    } catch {}
+  }
+  try {
+    $script:server = Start-Process -FilePath $script:whisperSrv -ArgumentList $argLine -WindowStyle Hidden -PassThru -RedirectStandardOutput $srvOut -RedirectStandardError $srvErr
+    $script:serverPort = $port
+    Write-Log ('server.start pid=' + $script:server.Id + ' port=' + $port + ' model=' + (Split-Path $script:modelPath -Leaf))
+  } catch {
+    Write-Log 'server.error'
+    $script:server = $null
+    $script:serverPort = 0
+  }
+}
+
+function Test-ServerReady {
+  if (-not $script:server) { return $false }
+  try { if ($script:server.HasExited) { return $false } } catch { return $false }
+  try {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $client.Connect('127.0.0.1', $script:serverPort)
+    $client.Close()
+    return $true
+  } catch { return $false }
+}
+
+function Stop-Server {
+  if ($script:server) {
+    try { if (-not $script:server.HasExited) { $script:server.Kill() } } catch {}
+    $script:server = $null
+  }
+  $script:serverPort = 0
+}
+
+function Start-Warmup {
+  if (-not (Test-ServerReady)) { return }
+  $sil = Join-Path $script:base 'warmup-silence.wav'
+  if (-not (Test-Path -LiteralPath $sil)) {
+    try { & $script:ffmpeg -hide_banner -loglevel error -f lavfi -i 'anullsrc=r=16000:cl=mono' -t 1 -c:a pcm_s16le -y $sil 2>$null | Out-Null } catch {}
+  }
+  if (-not (Test-Path -LiteralPath $sil)) { return }
+  $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+  $script:warmDir = Join-Path $env:TEMP ('voice-warm-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $script:warmDir | Out-Null
+  $argLine = '-s --fail --connect-timeout 5 --max-time 120 -F "file=@' + $sil + '" -F "response_format=json" -o "' + (Join-Path $script:warmDir 'r.json') + '" "http://127.0.0.1:' + $script:serverPort + '/inference"'
+  try {
+    $script:warm = Start-Process -FilePath $curl -ArgumentList $argLine -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $script:warmDir 'o.txt') -RedirectStandardError (Join-Path $script:warmDir 'e.txt')
+    $script:warmKillAt = (Get-Date).AddSeconds(120)
+    Write-Log 'warmup.start'
+  } catch {
+    Write-Log 'warmup.error'
+    $script:warm = $null
+  }
+}
+
+function Reap-Warmup {
+  if (-not $script:warm) { return }
+  $done = $false
+  try { $done = $script:warm.HasExited } catch { $done = $true }
+  if (-not $done) {
+    if ($script:warmKillAt -and (Get-Date) -gt $script:warmKillAt) {
+      try { $script:warm.Kill() } catch {}
+      $done = $true
+    }
+  }
+  if (-not $done) { return }
+  $body = 0
+  try {
+    $resp = Join-Path $script:warmDir 'r.json'
+    if (Test-Path -LiteralPath $resp) { $body = (Get-Item -LiteralPath $resp).Length }
+  } catch {}
+  Write-Log ('warmup.done body=' + $body)
+  if ($script:warmDir) { Remove-Item -LiteralPath $script:warmDir -Recurse -Force -ErrorAction SilentlyContinue }
+  $script:warm = $null
+  $script:warmDir = $null
+}
+
+function Start-Recording {
+  if ($script:state -ne 'idle') { return }
+  if ((Get-Date) -lt $script:ignoreUntil) { Write-Log 'hotkey.ignored.cooldown'; return }
+  $script:dir = Join-Path $env:TEMP ('voice-opencode-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $script:dir | Out-Null
+  $script:wav = Join-Path $script:dir 'recording.wav'
+  $script:progress = Join-Path $script:dir 'progress.txt'
+  $filterArg = ''
+  if ($script:cfg.audioFilter) {
+    $filterArg = ' -af "' + ([string]$script:cfg.audioFilter -replace '"', '') + '"'
+  }
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $script:ffmpeg
+  if ($script:cfg.testSource) {
+    Write-Log ('record.testSource ' + $script:cfg.testSource)
+    $psi.Arguments = '-hide_banner -loglevel error -nostats -progress "' + $script:progress + '" -stats_period 0.2 -re -i "' + $script:cfg.testSource + '"' + $filterArg + ' -t ' + [int]$script:cfg.maxSeconds + ' -ar 16000 -ac 1 -c:a pcm_s16le -y "' + $script:wav + '"'
+  } else {
+    $psi.Arguments = '-hide_banner -loglevel error -nostats -progress "' + $script:progress + '" -stats_period 0.2 -audio_buffer_size 50 -f dshow -i "' + $script:device + '"' + $filterArg + ' -t ' + [int]$script:cfg.maxSeconds + ' -ar 16000 -ac 1 -c:a pcm_s16le -y "' + $script:wav + '"'
+  }
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  try {
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    $proc.Start() | Out-Null
+    $script:proc = $proc
+    $script:targetHwnd = [VoiceHotkeyWin]::GetForegroundWindow()
+    $script:startedAt = Get-Date
+    $script:readyDeadline = (Get-Date).AddMilliseconds([int]$script:cfg.readyTimeoutMs)
+    $script:state = 'preparing'
+    Write-Log 'record.start'
+    Notify 'Preparando microfone...'
+  } catch {
+    Write-Log 'record.error'
+    Cleanup
+    $script:state = 'idle'
+    Notify 'Falha ao iniciar a gravacao. Verifique o microfone.'
+  }
+}
+
+function Test-CaptureReady {
+  if (-not $script:progress -or -not (Test-Path -LiteralPath $script:progress)) { return $false }
+  try {
+    $text = Get-Content -LiteralPath $script:progress -Raw -ErrorAction Stop
+    if ($text -match 'total_size=([1-9][0-9]*)') { return $true }
+    if ($text -match 'out_time_us=([1-9][0-9]*)') { return $true }
+  } catch {}
+  return $false
+}
+
+function Update-State {
+  Reap-Warmup
+  if ($script:server) {
+    try { if ($script:server.HasExited) { Write-Log 'server.exited'; $script:server = $null; $script:serverPort = 0 } } catch {}
+  }
+  if (-not $script:warmed -and $script:cfg.warmup) {
+    if ((Get-Date) -gt $script:warmDeadline) { $script:warmed = $true }
+    elseif (-not $script:warm -and (Test-ServerReady)) { Start-Warmup; $script:warmed = $true }
+  }
+  switch ($script:state) {
+    'preparing' {
+      if ($script:proc -and $script:proc.HasExited) {
+        Fail-Recording ('capture.exit=' + $script:proc.ExitCode)
+        return
+      }
+      if (Test-CaptureReady) {
+        $script:state = 'recording'
+        Write-Log 'capture.ready'
+        Play-Ready
+        Notify 'Fale agora. Alt+A para parar, Alt+X cancela.'
+      } elseif ((Get-Date) -gt $script:readyDeadline) {
+        $script:state = 'recording'
+        Write-Log 'capture.ready.timeout'
+        Play-Ready
+        Notify 'Fale agora. Alt+A para parar, Alt+X cancela.'
+      }
+    }
+    'recording' {
+      if ($script:proc -and $script:proc.HasExited) {
+        $code = $script:proc.ExitCode
+        if ($code -eq 0) {
+          $script:stopHwnd = [VoiceHotkeyWin]::GetForegroundWindow()
+          Write-Log 'record.limit'
+          Notify 'Limite de gravacao atingido. Transcrevendo...'
+          Start-Transcription
+        } else {
+          Fail-Recording ('capture.exit=' + $code)
+        }
+      }
+    }
+    'stopping' {
+      if ($script:proc -and $script:proc.HasExited) {
+        Start-Transcription
+      } elseif ((Get-Date) -gt $script:stopDeadline) {
+        try { if ($script:proc -and -not $script:proc.HasExited) { $script:proc.Kill() } } catch {}
+        Start-Transcription
+      }
+    }
+    'transcribing' {
+      if ($script:job -and $script:job.HasExited) {
+        Finish-Job
+      } elseif ((Get-Date) -gt $script:jobDeadline) {
+        try { if ($script:job -and -not $script:job.HasExited) { $script:job.Kill() } } catch {}
+        Fail-Recording 'transcribe.timeout'
+      }
+    }
+  }
+}
+
+function Stop-Recording {
+  if ($script:state -ne 'preparing' -and $script:state -ne 'recording') { return }
+  $script:stopHwnd = [VoiceHotkeyWin]::GetForegroundWindow()
+  if ($script:proc -and -not $script:proc.HasExited) {
+    try { $script:proc.StandardInput.WriteLine('q'); $script:proc.StandardInput.Flush() } catch {}
+    $script:state = 'stopping'
+    $script:stopDeadline = (Get-Date).AddSeconds(3)
+    Write-Log 'record.stop'
+    Play-Stop
+    Notify 'Transcrevendo localmente...'
+  } else {
+    Start-Transcription
+  }
+}
+
+function Start-Transcription {
+  if (-not $script:wav -or -not (Test-Path -LiteralPath $script:wav)) {
+    Fail-Recording 'missing.wav'
+    return
+  }
+  $script:audioSeconds = Get-WavSeconds $script:wav
+  Write-Log ('audio.seconds=' + $script:audioSeconds)
+  if ($script:audioSeconds -lt [double]$script:cfg.minSeconds) {
+    Finish-Empty 'too_short'
+    return
+  }
+  if ($script:cfg.silenceGate -and -not (Test-HasSpeech $script:wav)) {
+    Finish-Empty 'silent'
+    return
+  }
+  $script:state = 'transcribing'
+  $script:jobDeadline = (Get-Date).AddSeconds(180)
+  if ($script:cfg.engine -eq 'server' -and (Test-ServerReady)) {
+    Start-ServerJob
+  } else {
+    Start-CliJob
+  }
+}
+
+function Start-Captured([string]$exe, [string]$arguments) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $exe
+  $psi.Arguments = $arguments
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  try { $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+  try { $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8 } catch {}
+  $proc = New-Object System.Diagnostics.Process
+  $proc.StartInfo = $psi
+  if (-not $proc.Start()) { throw 'process not started' }
+  $script:jobOutTask = $proc.StandardOutput.ReadToEndAsync()
+  $script:jobErrTask = $proc.StandardError.ReadToEndAsync()
+  return $proc
+}
+
+function Start-ServerJob {
+  $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+  if (-not (Test-Path -LiteralPath $curl)) {
+    Write-Log 'server.curl.missing'
+    Start-CliJob
+    return
+  }
+  $out = Join-Path $script:dir 'response.json'
+  $argLine = '-s --fail --connect-timeout 5 --max-time 170 -F "file=@' + $script:wav + '" -F "response_format=json" -o "' + $out + '" "http://127.0.0.1:' + $script:serverPort + '/inference"'
+  try {
+    $script:job = Start-Captured $curl $argLine
+    $script:jobKind = 'server'
+    $script:jobOut = $out
+    $script:jobErr = $null
+    Write-Log 'transcribe.start engine=server'
+  } catch {
+    Write-Log 'server.request.error'
+    Start-CliJob
+  }
+}
+
+function Start-CliJob {
+  if (-not $script:dir) { Fail-Recording 'no_workdir'; return }
+  $outBase = Join-Path $script:dir 'transcript'
+  $argLine = '-m "' + $script:modelPath + '" -f "' + $script:wav + '" -l ' + $script:cfg.language + ' -t ' + $script:threads + ' -nt -np -otxt -of "' + $outBase + '"'
+  if ($script:useVad) { $argLine += ' --vad -vm "' + $script:vadModel + '"' }
+  if ($script:prompt) { $argLine += ' --prompt "' + $script:prompt + '"' }
+  try {
+    $script:job = Start-Captured $script:whisper $argLine
+    $script:jobKind = 'cli'
+    $script:jobOut = $outBase + '.txt'
+    $script:jobErr = $null
+    Write-Log 'transcribe.start engine=cli'
+  } catch {
+    Fail-Recording 'whisper.start'
+  }
+}
+
+function Get-JobStderr {
+  if ($script:jobErrTask) {
+    try {
+      if ($script:jobErrTask.Wait(400) -and $script:jobErrTask.IsCompleted) {
+        return [string]$script:jobErrTask.Result
+      }
+    } catch {}
+  }
+  if ($script:jobErr -and (Test-Path -LiteralPath $script:jobErr)) {
+    try { return (Get-Content -LiteralPath $script:jobErr -Raw -ErrorAction Stop) } catch {}
+  }
+  return ''
+}
+
+function Reset-Job {
+  $script:job = $null
+  $script:jobKind = $null
+  $script:jobOut = $null
+  $script:jobErr = $null
+  $script:jobOutTask = $null
+  $script:jobErrTask = $null
+}
+
+function Finish-Job {
+  $code = $null
+  try { $code = $script:job.ExitCode } catch {}
+  $errText = Get-JobStderr
+  if ($errText) { $script:jobErrText = $errText }
+  if ($script:jobKind -eq 'server') {
+    $hasBody = $false
+    if ($script:jobOut -and (Test-Path -LiteralPath $script:jobOut)) {
+      try { $hasBody = (Get-Item -LiteralPath $script:jobOut).Length -gt 2 } catch { $hasBody = $false }
+    }
+    if ($hasBody) {
+      try {
+        $json = [System.IO.File]::ReadAllText($script:jobOut, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+        $raw = [string]$json.text
+        Write-Log ('transcribe.ok engine=server chars=' + $raw.Length)
+        $script:serverFailures = 0
+        if ($raw -and $raw.Trim().Length -gt 0) {
+          Complete-Transcript $raw
+          return
+        }
+        Finish-Empty 'vad_empty'
+        return
+      } catch {
+        Write-Log 'server.json.error'
+      }
+    } else {
+      Write-Log ('server.request.exit=' + $code)
+      $script:serverFailures++
+      if ($script:serverFailures -ge 3) {
+        Write-Log 'server.disabled'
+        Stop-Server
+        $script:cfg.engine = 'cli'
+        Notify 'Servidor local desativado. Usando o modo direto.'
+      }
+    }
+    Write-Log 'server.fallback cli'
+    Reset-Job
+    Start-CliJob
+    return
+  }
+  if ($code -ne 0) {
+    Fail-Recording ('whisper.exit=' + $code)
+    return
+  }
+  if (-not $script:jobOut -or -not (Test-Path -LiteralPath $script:jobOut)) {
+    Finish-Empty 'no_output'
+    return
+  }
+  try {
+    $raw = [System.IO.File]::ReadAllText($script:jobOut, [System.Text.Encoding]::UTF8)
+    Write-Log ('transcribe.ok engine=cli chars=' + $raw.Length)
+    Complete-Transcript $raw
+  } catch {
+    Fail-Recording 'whisper.read'
+  }
+}
+
+function Complete-Transcript([string]$raw) {
+  $text = Clean-Text $raw
+  if (Test-NoiseMarker $text $script:audioSeconds) {
+    Finish-Empty 'marker'
+    return
+  }
+  Paste-Text $text
+}
+
+function Paste-Text([string]$text) {
+  $foreground = [VoiceHotkeyWin]::GetForegroundWindow()
+  if ($script:cfg.deliveryMode -eq 'preview' -or $script:targetHwnd -eq [IntPtr]::Zero -or $foreground -ne $script:targetHwnd) {
+    Write-Log 'delivery.preview'
+    Show-TranscriptPreview $text
+    End-Operation
+    return
+  }
+  $previous = $null
+  try { $previous = Get-Clipboard -Raw } catch {}
+  try {
+    Set-Clipboard -Value $text
+    Start-Sleep -Milliseconds 200
+    [System.Windows.Forms.SendKeys]::SendWait('^v')
+    Write-Log 'paste.ok'
+    Notify 'Texto colado. Revise antes de enviar.'
+  } catch {
+    Write-Log 'paste.error'
+    Notify 'Nao consegui colar. O texto esta no clipboard.'
+    End-Operation
+    return
+  }
+  if ($script:cfg.restoreClipboard -and $previous) {
+    Start-Sleep -Milliseconds 1200
+    try {
+      $current = Get-Clipboard -Raw
+      if ($current -eq $text) { Set-Clipboard -Value $previous }
+    } catch {}
+  }
+  End-Operation
+}
+
+function Show-TranscriptPreview([string]$text) {
+  $form = New-Object System.Windows.Forms.Form
+  $form.Text = 'Voice PT - Revise a transcricao'
+  $form.Size = New-Object System.Drawing.Size(560, 320)
+  $form.StartPosition = 'CenterScreen'
+  $form.TopMost = $true
+  $editor = New-Object System.Windows.Forms.TextBox
+  $editor.Multiline = $true
+  $editor.ReadOnly = $true
+  $editor.ScrollBars = 'Vertical'
+  $editor.Dock = 'Fill'
+  $editor.Text = $text
+  $copy = New-Object System.Windows.Forms.Button
+  $copy.Text = 'Copiar'
+  $copy.Width = 100
+  $copy.DialogResult = [System.Windows.Forms.DialogResult]::OK
+  $cancel = New-Object System.Windows.Forms.Button
+  $cancel.Text = 'Descartar'
+  $cancel.Width = 100
+  $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+  $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+  $buttons.Dock = 'Bottom'
+  $buttons.Height = 42
+  $buttons.FlowDirection = 'RightToLeft'
+  $buttons.Controls.Add($cancel)
+  $buttons.Controls.Add($copy)
+  $form.Controls.Add($editor)
+  $form.Controls.Add($buttons)
+  $form.AcceptButton = $copy
+  $form.CancelButton = $cancel
+  try {
+    if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+      Set-Clipboard -Value $text
+      Write-Log 'delivery.preview.copy'
+    } else {
+      Write-Log 'delivery.preview.discard'
+    }
+  } catch {
+    Write-Log 'delivery.preview.error'
+  } finally {
+    $form.Dispose()
+  }
+}
+
+function Finish-Empty([string]$reason) {
+  Write-Log ('transcript.empty reason=' + $reason + ' audio=' + $script:audioSeconds)
+  Notify 'Nenhuma fala detectada. Tente de novo.'
+  End-Operation
+}
+
+function Fail-Recording([string]$reason) {
+  Write-Log ('error ' + $reason)
+  Notify 'Falha na captura ou transcricao. Veja o log.'
+  End-Operation
+}
+
+function End-Operation {
+  Save-Sample
+  Cleanup
+  $script:state = 'idle'
+  $script:ignoreUntil = (Get-Date).AddMilliseconds(800)
+}
+
+function Save-Sample {
+  if (-not $script:cfg.keepRecordings) { return }
+  if (-not $script:wav -or -not (Test-Path -LiteralPath $script:wav)) { return }
+  try {
+    $dest = Join-Path $script:base 'samples'
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    $name = 'rec-' + (Get-Date).ToString('yyyyMMdd-HHmmss-fff') + '.wav'
+    Copy-Item -LiteralPath $script:wav -Destination (Join-Path $dest $name) -Force
+    Write-Log ('sample.saved ' + $name + ' seconds=' + $script:audioSeconds)
+  } catch {
+    Write-Log 'sample.error'
+  }
+}
+
+function Cleanup {
+  if ($script:proc) { try { if (-not $script:proc.HasExited) { $script:proc.Kill() } } catch {} }
+  if ($script:job)  { try { if (-not $script:job.HasExited)  { $script:job.Kill()  } } catch {} }
+  $script:proc = $null
+  Reset-Job
+  $script:jobErrText = ''
+  $script:stopHwnd = [IntPtr]::Zero
+  if ($script:dir) { Remove-Item -LiteralPath $script:dir -Recurse -Force -ErrorAction SilentlyContinue }
+  $script:dir = $null
+  $script:wav = $null
+  $script:progress = $null
+}
+
+function Cancel-Operation {
+  if ($script:state -eq 'idle') {
+    Notify 'Nada para cancelar.'
+    return
+  }
+  Write-Log ('cancel state=' + $script:state)
+  Cleanup
+  $script:state = 'idle'
+  $script:ignoreUntil = (Get-Date).AddMilliseconds(700)
+  Notify 'Cancelado.'
+}
+
+# ---------------------------------------------------------------------------
+# Configuracao efetiva
+# ---------------------------------------------------------------------------
+if ((Test-Path -LiteralPath $script:eventLog) -and (Get-Item -LiteralPath $script:eventLog).Length -gt 524288) {
+  $tail = Get-Content -LiteralPath $script:eventLog -Tail 300
+  [System.IO.File]::WriteAllLines($script:eventLog, $tail, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+$script:modelPath = Resolve-ModelPath
+if (-not $script:modelPath) {
+  Write-Log 'model.missing'
+  if (-not $isDiagnostic) { exit 1 }
+}
+$script:threads = Resolve-Threads
+$script:prompt = Build-Prompt
+$script:useVad = ([bool]$script:cfg.vad) -and (Test-Path -LiteralPath $script:vadModel)
+if ($script:cfg.vad -and -not $script:useVad) { Write-Log 'vad.missing' }
+$script:device = Resolve-Device $script:cfg.device
+
+# ---------------------------------------------------------------------------
+# Modos de diagnostico
+# ---------------------------------------------------------------------------
+if ($ListDevices) {
+  $devices = Get-AudioDevices
+  if ($devices.Count -eq 0) { Write-Output 'no_audio_devices' } else { $devices | ForEach-Object { Write-Output $_ } }
+  exit 0
+}
+
+if ($Status) {
+  if ($script:modelPath) { Write-Output ('model=' + $script:modelPath) } else { Write-Output 'model=missing' }
+  Write-Output ('vad=' + $script:useVad)
+  Write-Output ('engine=' + $script:cfg.engine)
+  Write-Output ('device=' + $script:device)
+  Write-Output ('threads=' + $script:threads)
+  Write-Output ('prompt=' + $script:prompt)
+  if ($script:cfg.testSource) { Write-Output ('testSource=' + $script:cfg.testSource) }
+  Write-Output ('keepRecordings=' + $script:cfg.keepRecordings)
+  Write-Output ('log=' + $script:eventLog)
+  $servers = Get-CimInstance Win32_Process -Filter "Name = 'whisper-server.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like ('*' + $script:base + '*') }
+  if ($servers) { Write-Output ('owned_server_pids=' + (($servers | ForEach-Object { $_.ProcessId }) -join ',')) } else { Write-Output 'owned_server_pids=none' }
+  exit 0
+}
+
+if ($TranscribeFile) {
+  if (-not (Test-Path -LiteralPath $TranscribeFile)) { Write-Output 'file_not_found'; exit 1 }
+  $seconds = Get-WavSeconds $TranscribeFile
+  Write-Output ('audio_seconds=' + $seconds)
+  if ($script:cfg.silenceGate -and -not (Test-HasSpeech $TranscribeFile)) { Write-Output 'speech=false'; exit 0 }
+  $outBase = Join-Path $env:TEMP ('voice-test-' + [guid]::NewGuid().ToString('N'))
+  $whisperArgs = @('-m', $script:modelPath, '-f', $TranscribeFile, '-l', $script:cfg.language, '-t', $script:threads, '-nt', '-np', '-otxt', '-of', $outBase)
+  if ($script:useVad) { $whisperArgs += @('--vad', '-vm', $script:vadModel) }
+  if ($script:prompt) { $whisperArgs += @('--prompt', $script:prompt) }
+  & $script:whisper @whisperArgs 2>$null | Out-Null
+  $code = $LASTEXITCODE
+  $txt = $outBase + '.txt'
+  Write-Output ('whisper_exit=' + $code)
+  if (Test-Path -LiteralPath $txt) {
+    $text = Clean-Text ([System.IO.File]::ReadAllText($txt, [System.Text.Encoding]::UTF8))
+    Write-Output ('text=' + $text)
+    Remove-Item -LiteralPath $txt -Force -ErrorAction SilentlyContinue
+  } else {
+    Write-Output 'text='
+  }
+  exit 0
+}
+
+# ---------------------------------------------------------------------------
+# Modo normal
+# ---------------------------------------------------------------------------
+$script:icon = New-Object System.Windows.Forms.NotifyIcon
+$script:icon.Icon = [System.Drawing.SystemIcons]::Information
+$script:icon.Text = 'Voice PT - Alt+A'
+$script:icon.Visible = $true
+if ($script:configError) { Notify 'config.json invalido; usando padroes.' }
+
+Write-Log ('start version=' + $script:version + ' model=' + (Split-Path $script:modelPath -Leaf) + ' engine=' + $script:cfg.engine + ' threads=' + $script:threads + ' vad=' + $script:useVad)
+
+$rec = Get-KeySpec $script:cfg.recordHotkey
+$cnc = Get-KeySpec $script:cfg.cancelHotkey
+if (-not $rec -or -not $cnc) {
+  Write-Log 'config.hotkey.invalid'
+  Notify 'Atalho invalido no config.json.'
+  exit 1
+}
+$okRec = [VoiceHotkeyWin]::RegisterHotKey([IntPtr]::Zero, 1, $rec.flags, $rec.vk)
+$okCnc = $false
+if ($okRec) {
+  $okCnc = [VoiceHotkeyWin]::RegisterHotKey([IntPtr]::Zero, 2, $cnc.flags, $cnc.vk)
+}
+Write-Log ('registered record=' + $script:cfg.recordHotkey + ':' + $okRec + ' cancel=' + $script:cfg.cancelHotkey + ':' + $okCnc)
+if (-not $okRec -or -not $okCnc) {
+  if ($okRec) { [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 1) | Out-Null }
+  if ($okCnc) { [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 2) | Out-Null }
+  Notify 'Nao foi possivel registrar os dois atalhos. Altere a configuracao e tente novamente.'
+  if ($script:icon) { $script:icon.Dispose() }
+  if ($script:stopSignal) { $script:stopSignal.Dispose() }
+  exit 1
+}
+try {
+  $readySignal = [System.Threading.EventWaitHandle]::OpenExisting($script:readyEventName)
+  $readySignal.Set() | Out-Null
+  $readySignal.Dispose()
+} catch {}
+Start-Server
+$script:warmDeadline = (Get-Date).AddSeconds(45)
+
+Get-ChildItem -Path $env:TEMP -Directory -Filter 'voice-opencode-*' -ErrorAction SilentlyContinue | Where-Object {
+  $_.LastWriteTime -lt (Get-Date).AddDays(-1)
+} | ForEach-Object {
+  Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$msg = New-Object 'VoiceHotkeyWin+MSG'
+try {
+  while ($script:running) {
+    if ($script:stopSignal -and $script:stopSignal.WaitOne(0)) {
+      $script:running = $false
+      continue
+    }
+    while ([VoiceHotkeyWin]::PeekMessage([ref]$msg, [IntPtr]::Zero, 0, 0, 1)) {
+      if ($msg.message -eq 0x0312) {
+        $id = [int]$msg.wParam.ToUInt64()
+        if ($id -eq 1) {
+          if ($script:state -eq 'idle') { Start-Recording }
+          elseif ($script:state -eq 'preparing' -or $script:state -eq 'recording') { Stop-Recording }
+          else { Write-Log ('hotkey.ignored state=' + $script:state) }
+        } elseif ($id -eq 2) {
+          Cancel-Operation
+        }
+      }
+    }
+    Update-State
+    Start-Sleep -Milliseconds 40
+  }
+} finally {
+  [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 1) | Out-Null
+  [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 2) | Out-Null
+  Stop-Server
+  Cleanup
+  if ($script:stopSignal) { $script:stopSignal.Dispose() }
+  if ($script:icon) { $script:icon.Dispose() }
+}
