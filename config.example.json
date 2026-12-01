@@ -1,0 +1,22 @@
+{
+  "device": "auto",
+  "language": "pt",
+  "model": "base",
+  "threads": 0,
+  "maxSeconds": 180,
+  "minSeconds": 0.7,
+  "recordHotkey": "alt+a",
+  "cancelHotkey": "alt+x",
+  "engine": "cli",
+  "serverPort": 18090,
+  "vad": false,
+  "vocabulary": [],
+  "silenceGate": true,
+  "restoreClipboard": false,
+  "deliveryMode": "preview",
+  "audioFilter": "highpass=f=80",
+  "readyTimeoutMs": 2500,
+  "warmup": false,
+  "keepRecordings": false,
+  "testSource": ""
+}
