@@ -5,7 +5,8 @@ $scriptPaths = @(
   (Join-Path $projectRoot 'global-voice.ps1'),
   (Join-Path $projectRoot 'start-voice.ps1'),
   (Join-Path $projectRoot 'install.ps1'),
-  (Join-Path $projectRoot 'voice-pt.ps1')
+  (Join-Path $projectRoot 'voice-pt.ps1'),
+  (Join-Path $PSScriptRoot 'Validate-Install.ps1')
 )
 
 foreach ($scriptPath in $scriptPaths) {

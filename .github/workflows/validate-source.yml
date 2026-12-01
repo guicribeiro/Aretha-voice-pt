@@ -9,6 +9,7 @@ on:
 jobs:
   validate-windows-powershell-51:
     runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -16,3 +17,7 @@ jobs:
       - name: Validate source with Windows PowerShell 5.1
         shell: powershell
         run: .\tests\Validate-Source.ps1
+
+      - name: Exercise clean install, migration, and uninstall
+        shell: powershell
+        run: .\tests\Validate-Install.ps1

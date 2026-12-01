@@ -77,7 +77,7 @@ Execute a validação local em Windows PowerShell 5.1:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
 ```
 
-Ela verifica a sintaxe dos scripts, configuração, WAV, seleção de microfone, prévia editável, cancelamento, isolamento de parada e proteções do instalador. Não mede a precisão do reconhecimento, não substitui a instalação limpa no Windows 11 e não testa microfone físico. O GitHub Actions executa a mesma validação em cada pull request.
+Ela verifica a sintaxe dos scripts, configuração, WAV, seleção de microfone, prévia editável, cancelamento, isolamento de parada e integridade dos arquivos instalados. O GitHub Actions também executa uma instalação limpa em Windows Server 2022, testa a inferência com um WAV de silêncio, exercita a migração para o perfil padrão e confirma que a desinstalação mantém os dados. Esses cenários não medem a precisão do reconhecimento, não substituem uma instalação no Windows 11 nem testam um microfone físico.
 
 ## Licença
 
