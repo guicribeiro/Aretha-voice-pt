@@ -165,12 +165,15 @@ function Test-InstallFiles([string]$Root) {
 function Test-WhisperModel([string]$WhisperExe, [string]$FfmpegExe, [string]$ModelPath) {
   $testRoot = Join-Path $env:TEMP ('voice-pt-install-check-' + [guid]::NewGuid().ToString('N'))
   $sample = Join-Path $testRoot 'silence.wav'
+  $whisperStdout = Join-Path $testRoot 'whisper.stdout'
+  $whisperStderr = Join-Path $testRoot 'whisper.stderr'
   $null = New-Item -ItemType Directory -Path $testRoot -Force
   try {
     & $FfmpegExe -hide_banner -loglevel error -f lavfi -i 'anullsrc=r=16000:cl=mono' -t 1 -c:a pcm_s16le -y $sample 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sample -PathType Leaf)) { throw 'FFmpeg could not create the local validation WAV.' }
-    & $WhisperExe -m $ModelPath -f $sample -l pt -t 1 -nt -np 1>$null 2>$null
-    if ($LASTEXITCODE -ne 0) { throw ('Whisper inference validation failed with exit code ' + $LASTEXITCODE) }
+    $arguments = '-m "' + $ModelPath + '" -f "' + $sample + '" -l pt -t 1 -nt -np'
+    $process = Start-Process -FilePath $WhisperExe -ArgumentList $arguments -NoNewWindow -Wait -PassThru -RedirectStandardOutput $whisperStdout -RedirectStandardError $whisperStderr
+    if ($process.ExitCode -ne 0) { throw ('Whisper inference validation failed with exit code ' + $process.ExitCode) }
   } finally {
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
   }
