@@ -1,0 +1,31 @@
+name: macOS and Linux prototype source checks
+
+on:
+  push:
+    paths:
+      - 'platforms/mac-linux/**'
+      - '.github/workflows/mac-linux-source.yml'
+  pull_request:
+    paths:
+      - 'platforms/mac-linux/**'
+      - '.github/workflows/mac-linux-source.yml'
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run platform-independent regression suite
+        working-directory: platforms/mac-linux
+        run: node --test tests/qa.cjs
+      - name: Check runtime setup script syntax
+        if: runner.os != 'Windows'
+        working-directory: platforms/mac-linux
+        run: bash -n scripts/prepare-runtime.sh
