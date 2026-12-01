@@ -1,98 +1,78 @@
 # Voice PT
 
-Ditado local em português brasileiro para OpenCode Desktop no Windows.
+Ditado de voz local em português brasileiro para o OpenCode Desktop no Windows.
 
-## Instalar pelo PowerShell
+Voice PT grava pelo microfone, transcreve com Whisper.cpp e abre o texto numa janela de prévia. **Alt+A** inicia e encerra a gravação. **Alt+X** cancela. O usuário revisa e copia o texto. O programa não envia mensagens.
 
-Antes de executar scripts baixados, confira que o SHA-256 do ZIP corresponde à release. Em sistemas com política RemoteSigned, desbloqueie somente os scripts desse pacote verificado, se o PowerShell pedir:
+## Estado do projeto
 
-```powershell
-Get-ChildItem -Path . -Filter *.ps1 | Unblock-File
-```
-
-
-Baixe o ZIP de uma versão publicada, confira o SHA-256 informado na página da versão e extraia os arquivos. No PowerShell 5.1, dentro da pasta extraída, execute:
-
-```powershell
-.\install.ps1
-```
-
-O instalador prepara o Voice PT em `%LOCALAPPDATA%\Voice-PT`, valida os hashes das dependências e usa a prévia de transcrição como padrão. Ele não requer Git, Node.js ou privilégios administrativos. Para registrar o início com o Windows, execute `.\install.ps1 -StartWithWindows`.
-
-Confira o ambiente e os microfones com:
-
-```powershell
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" doctor
-```
-
-Para iniciar ou parar:
-
-```powershell
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" start
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" stop
-```
-
-As dependências baixadas são Whisper.cpp b5907, o modelo Whisper Base multilíngue e FFmpeg 7.1.1 full build. FFmpeg usa licença GPL. Consulte os avisos incluídos e avalie as obrigações da licença antes de redistribuir componentes ou pacote combinado.
-
-Para migrar uma instalação existente, primeiro faça backup da pasta antiga. O comando `.\install.ps1 -MigrateLegacy` importa opções compatíveis e altera o perfil para Base/CLI/prévia. A migração não instala automaticamente o atalho de inicialização quando a cópia anterior não tinha esse atalho.
-
-O atalho **Alt+A** inicia e termina a gravação. **Alt+X** cancela. O texto transcrito abre numa prévia para revisão. Use **Copiar** para levar o texto ao compositor. O Voice PT nunca envia a mensagem.
-
-## Situação
-
-Esta é uma versão beta em preparação. O modo de prévia é o comportamento padrão. A inserção direta fica disponível somente depois de validar o compositor e a versão do OpenCode que você usa.
-
-Alvo inicial de teste: Windows 11 x64 e Windows PowerShell 5.1. A transcrição acontece no computador depois que modelo e binários forem instalados. O instalador e o manifesto de dependências fazem parte do código-fonte. Confira a página de releases para obter um pacote versionado.
+O código do instalador está na branch principal, mas **ainda não há uma release pronta para instalação**. Os testes automatizados de fonte e uma inicialização em cópia local passaram. A instalação limpa baixando as dependências, o teste com microfone e a migração da instalação antiga ainda não foram validados.
 
 ## Requisitos
 
-- Windows 11 x64
-- Microfone permitido pelas configurações de privacidade do Windows
-- Whisper.cpp, modelo Whisper multilíngue e FFmpeg instalados localmente
-- Windows PowerShell 5.1
+- Windows 11 x64.
+- Windows PowerShell 5.1.
+- Microfone e permissão para aplicativos da área de trabalho acessá-lo.
+- Internet durante a primeira instalação para baixar Whisper.cpp, o modelo e FFmpeg.
+- Aproximadamente 1 GB de espaço livre temporário para downloads e extração.
 
-## Configuração
+Depois da instalação, a transcrição roda localmente e pode funcionar sem internet.
 
-Copie `config.example.json` para `config.json`. Escolha o microfone em `device` ou use `auto`. Se o `config.json` não existir, o programa usa os valores padrão, incluindo `deliveryMode: preview`.
+## Instalação pelo PowerShell
 
-Os arquivos `config.json`, logs, gravações de teste, modelos e dependências ficam locais e não fazem parte do repositório.
+Baixe o código da branch principal como ZIP pelo GitHub e extraia. Confira os arquivos antes de executar. Se o Windows bloquear os scripts por causa da política RemoteSigned, desbloqueie os scripts da cópia verificada:
 
-## Rodar durante o desenvolvimento
+    Get-ChildItem -Path . -Filter *.ps1 | Unblock-File
 
-Coloque os binários e o modelo nos caminhos esperados pelo programa. Inicie o listener com:
+Na pasta extraída, execute:
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-voice.ps1
-```
+    .\install.ps1
 
-O atalho de inicialização do Windows ainda não é instalado automaticamente por esta versão de desenvolvimento.
+O instalador cria a instalação do usuário em %LOCALAPPDATA%\Voice-PT. Baixa versões fixadas de Whisper.cpp, do modelo Whisper Base multilíngue e do FFmpeg, confere os hashes SHA-256 e prepara o programa. Não requer privilégios administrativos, Git, Node.js ou WinGet.
 
-## Diagnóstico
+Para iniciar automaticamente com o Windows:
 
-```powershell
-powershell.exe -NoProfile -File .\global-voice.ps1 -Status
-powershell.exe -NoProfile -File .\global-voice.ps1 -ListDevices
-powershell.exe -NoProfile -File .\global-voice.ps1 -Stop
-```
+    .\install.ps1 -StartWithWindows
 
-`-Stop` solicita o encerramento do listener Voice PT. Ele não encerra outros processos Whisper.
+A instalação nova usa Whisper Base, execução pela CLI, VAD desligado e prévia da transcrição. O início automático fica desativado por padrão.
 
-## Privacidade
+## Uso e diagnóstico
 
-O processamento de áudio e fala é local depois da instalação das dependências. A primeira instalação precisa baixar modelo e programas de terceiros. O modo de prévia não altera a área de transferência até você clicar em **Copiar**. Desative `keepRecordings` para apagar gravações de diagnóstico ao terminar.
+Verifique os arquivos, a configuração e os microfones encontrados:
 
-## Testes antes da beta
+    & "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" doctor
 
-O roteiro de execução cobre parser no Windows PowerShell 5.1, atalhos, cancelamento, foco, clipboard, microfones, latência, benchmark PT-BR, migração, atualização e desinstalação. A qualidade dos modelos ainda não foi validada com corpus de fala.
+Inicie ou encerre o listener:
 
-## Componentes de terceiros
+    & "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" start
+    & "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" stop
 
-Voice PT usa Whisper.cpp, modelos Whisper, Silero VAD e FFmpeg quando esses componentes estão instalados. Consulte as licenças e avisos das versões exatas antes de redistribuir binários. A build de FFmpeg encontrada na máquina de referência é GPL e não será incluída neste repositório.
+No modo automático, o programa usa o primeiro dispositivo enumerado pelo FFmpeg. Se o computador tiver mais de um microfone, confira a saída de doctor e selecione o dispositivo no config.json dentro da pasta data.
+
+A inicialização confirma o registro de Alt+A e Alt+X. Se outro programa já usa uma dessas combinações, libere o atalho ou altere recordHotkey e cancelHotkey no arquivo de configuração.
+
+## Migração da versão anterior
+
+A opção .\install.ps1 -MigrateLegacy importa algumas preferências da instalação em .local/share/voice-opencode. Ela muda o perfil para Base/CLI/prévia. Faça cópia de segurança do config.json e da pasta antiga antes da migração. A migração ainda não foi validada numa instalação real, então use-a depois de testar a instalação limpa.
+
+## Arquivos e privacidade
+
+Configuração, logs e modelos ficam em %LOCALAPPDATA%\Voice-PT\data. O projeto não inclui configuração pessoal, áudio, transcrições, modelos ou executáveis no repositório.
+
+A primeira instalação baixa software de terceiros. Depois dela, gravação e transcrição ocorrem localmente. Por padrão, o áudio de teste não é mantido. Os logs registram eventos técnicos, sem áudio ou texto transcrito.
+
+## Dependências e licenças
+
+As versões, origens e hashes dos downloads estão em dependencies.json. Whisper.cpp e o modelo vêm do projeto whisper.cpp. O FFmpeg 7.1.1 full build usa GPL-3.0-or-later. Leia THIRD-PARTY-NOTICES.md e as licenças upstream antes de redistribuir um pacote que contenha dependências.
+
+## Testes
+
+Execute os testes de parser, configuração, isolamento de parada e leitura de WAV com:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
+
+Esse teste não verifica downloads, qualidade de transcrição, microfone ou integração visual com o OpenCode Desktop.
 
 ## Licença
 
-Código do Voice PT: MIT, veja `LICENSE`. Licenças de modelos e dependências de terceiros são independentes.
-
-
-
-
+O código do Voice PT está sob a licença MIT. Modelos e dependências mantêm suas próprias licenças.
