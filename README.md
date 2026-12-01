@@ -1,84 +1,86 @@
-# Voice PT
+# Aretha Voice PT
 
-Ditado local em português brasileiro para Windows. O Voice PT grava pelo microfone, transcreve com Whisper.cpp e abre uma prévia que você pode corrigir e copiar. **Alt+A** inicia ou encerra a gravação; **Alt+X** cancela. O programa não envia mensagens.
+Aplicativo de ditado por voz local em português. O repositório mantém a instalação PowerShell para Windows e um protótipo desktop para macOS/Linux. A transcrição é feita localmente com Whisper.cpp; gravações e textos não são enviados a um servidor pelo fluxo do aplicativo.
 
-## Estado
+## Estado por plataforma
 
-A atualização **2.2.0-beta.2** está em revisão. Ainda não há release publicada nem ZIP oficial. A validação automatizada de código roda em Windows PowerShell 5.1. A instalação limpa no Windows 11, a migração de uma instalação real e o teste com microfone físico ainda precisam ser concluídos antes de uma release.
+| Plataforma | Versão/caminho | Estado |
+| --- | --- | --- |
+| Windows 11 x64 | `2.2.0-beta.2`, instalador PowerShell | Código e testes automatizados disponíveis. A migração de uma instalação pessoal, a instalação limpa no Windows 11 e o microfone físico ainda precisam de aceite manual. |
+| macOS e Linux | `0.1.0-alpha.1`, `platforms/mac-linux/` | Protótipo de código-fonte. Não há instaladores prontos nem validação em máquinas nativas; use apenas para avaliação técnica. |
 
-## Requisitos
+A versão para macOS/Linux é uma base experimental, não substitui ainda a instalação Windows. Wayland usa revisão manual para colagem; permissões, atalhos globais, áudio, empacotamento e login automático precisam de validação nativa. Veja o [relatório de QA macOS/Linux](platforms/mac-linux/QA-ASTRA.md).
 
-- Windows 11 x64 e Windows PowerShell 5.1.
-- Microfone disponível para aplicativos de área de trabalho nas configurações de privacidade do Windows.
-- Internet na primeira instalação para obter Whisper.cpp, o modelo e FFmpeg.
-- Cerca de 1 GB de espaço livre temporário para baixar e extrair os componentes.
+## Windows: instalação
 
-Depois da instalação, gravação e transcrição são locais e podem funcionar sem internet.
+Requisitos: Windows 11 x64, Windows PowerShell 5.1, microfone habilitado para aplicativos desktop e internet na primeira instalação.
 
-## Instalação
-
-Baixe e extraia o código-fonte desta branch de revisão. Confira os arquivos antes de executar. No PowerShell aberto na pasta extraída, execute:
+Na pasta do repositório, execute:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass
 .\install.ps1
 ```
 
-O instalador verifica os SHA-256 publicados em `dependencies.json`, extrai numa pasta de preparação, confirma DirectShow no FFmpeg e faz uma inferência local com um WAV de silêncio antes de ativar a versão. O atalho de inicialização do Windows não é criado por padrão. Para habilitá-lo:
-
-```powershell
-.\install.ps1 -StartWithWindows
-```
-
-O perfil novo usa Whisper Base, CLI, VAD desligado e prévia editável. A escolha automática do microfone usa a primeira entrada de áudio que o FFmpeg listar; ela é resolvida novamente a cada gravação. Para fixar um dispositivo, configure o nome exato listado pelo comando `doctor`.
-
-## Migrar da instalação anterior
-
-O Voice PT pode importar configurações de `%USERPROFILE%\.local\share\voice-opencode`:
+Para migrar preferências compatíveis da instalação antiga em `%USERPROFILE%\.local\share\voice-opencode`:
 
 ```powershell
 .\install.ps1 -MigrateLegacy
 ```
 
-A migração tenta preservar idioma, atalhos, tempos, vocabulário, microfone e o perfil de inferência. A prévia é ativada para revisar o texto antes de copiar. Se o modelo Small ou o modelo VAD necessário não estiver disponível, o instalador para sem ativar a mudança. Você pode conferir os arquivos ou escolher explicitamente o perfil Base/CLI/VAD desligado:
+A instalação usa `%LOCALAPPDATA%\Voice-PT`; o instalador preserva a pasta antiga e cria uma cópia de segurança das configurações antes da migração. O perfil padrão inicia com prévia para revisão. Para ativar inicialização com o Windows, use `-StartWithWindows`.
 
-```powershell
-.\install.ps1 -MigrateLegacy -UseDefaultProfile
-```
-
-A instalação anterior não é removida. O arquivo de configuração que já existia no destino é guardado antes da migração. O atalho `Voice PT.lnk` só é atualizado se apontar para o Voice PT atual ou para a instalação antiga identificada.
-
-## Uso e diagnóstico
+Atalhos: `Alt+A` inicia/encerra a gravação; `Alt+X` cancela. Para verificar a instalação:
 
 ```powershell
 & "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" doctor
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" start
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" stop
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" rollback
 ```
 
-`doctor` informa se o modelo e os executáveis estão disponíveis, se o listener está ativo e se o microfone automático, o microfone configurado ou nenhum dispositivo está disponível. Ausência de microfone não é tratada como falha da instalação. Um microfone selecionado que não estiver conectado bloqueia a gravação com orientação para escolher outro.
+Veja mais detalhes, rollback e desinstalação em [`docs/windows.md`](docs/windows.md).
 
-`rollback` volta para a última versão funcional registrada durante uma atualização. Não existe versão para restaurar numa instalação nova. `uninstall` encerra o listener e remove os componentes, mas mantém `data` com as preferências, os modelos e os logs.
+## macOS e Linux: protótipo de desenvolvimento
 
-## Privacidade
+O código e os pré-requisitos ficam em [`platforms/mac-linux/README.md`](platforms/mac-linux/README.md). Use Node.js 24 em um Mac ou Linux. O primeiro uso requer FFmpeg, CMake e compilador C/C++; o script prepara o Whisper.cpp e baixa o modelo multilíngue em uma pasta privada do usuário.
 
-O repositório não contém configuração pessoal, áudio, transcrições, modelos nem executáveis. O instalador gera um WAV de silêncio temporário para verificar a inferência e o remove ao terminar. As gravações de uso ficam em pastas temporárias e são apagadas; a retenção de amostras precisa ser ativada pelo usuário. Os eventos de diagnóstico não registram áudio nem texto transcrito. Caminhos de fontes de teste também não são gravados no log.
+```sh
+cd platforms/mac-linux
+npm install
+npm run prepare:runtime
+npm start
+```
 
-## Dependências e licenças
+O protótipo usa `Alt+A` para gravar/parar e `Alt+X` para cancelar. Por padrão, apresenta a transcrição para revisão. Colagem automática é opcional e depende das permissões do macOS ou do X11; no Wayland, use revisão e copiar/colar. Os atalhos ainda não são configuráveis.
 
-As versões, origens e hashes estão centralizados em `dependencies.json`. O Whisper.cpp e o modelo seguem suas licenças upstream. O pacote FFmpeg 7.1.1 usado nesta beta tem licença GPL-3.0-or-later. Leia [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) antes de redistribuir dependências ou um pacote binário.
+Não há instaladores DMG, AppImage ou DEB publicados. As instruções de empacotamento são experimentais e precisam de build e testes em cada plataforma e arquitetura.
 
 ## Testes
 
-Execute a validação local em Windows PowerShell 5.1:
+Windows PowerShell 5.1:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
 ```
 
-Ela verifica a sintaxe dos scripts, configuração, WAV, seleção de microfone, prévia editável, cancelamento, isolamento de parada e integridade dos arquivos instalados. O GitHub Actions também executa uma instalação limpa em Windows Server 2022, testa a inferência com um WAV de silêncio, exercita a migração para o perfil padrão e confirma que a desinstalação mantém os dados. Esses cenários não medem a precisão do reconhecimento, não substituem uma instalação no Windows 11 nem testam um microfone físico.
+macOS/Linux (Node.js):
+
+```sh
+cd platforms/mac-linux
+npm test
+bash -n scripts/prepare-runtime.sh
+```
+
+Os testes locais de código não substituem testes de fala e microfone em equipamento real. A matriz e os limites atuais de validação estão nos relatórios de QA por plataforma.
+
+## Privacidade e dependências
+
+A gravação e inferência são locais depois de instalar os componentes. A primeira instalação Windows e a preparação macOS/Linux baixam componentes de seus projetos upstream. Modelos, binários, configuração pessoal, áudio e transcrições não devem ser adicionados ao Git. Consulte [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) e [`platforms/mac-linux/THIRD-PARTY-NOTICES.md`](platforms/mac-linux/THIRD-PARTY-NOTICES.md) antes de redistribuir binários.
+
+## Mais informações
+
+- [Histórico de versões](CHANGELOG.md)
+- [Instalação e recuperação no Windows](docs/windows.md)
+- [Relatório de QA macOS/Linux](platforms/mac-linux/QA-ASTRA.md)
 
 ## Licença
 
-O código do Voice PT está sob MIT. Modelos e dependências mantêm suas próprias licenças.
+O código do projeto está sob MIT. Whisper.cpp, modelo Whisper e FFmpeg mantêm suas próprias licenças.
