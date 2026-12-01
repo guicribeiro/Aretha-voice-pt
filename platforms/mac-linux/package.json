@@ -1,0 +1,58 @@
+{
+  "name": "aretha-voice-pt",
+  "private": true,
+  "description": "Ditado local em português para macOS e Linux",
+  "main": "src/main.js",
+  "author": "Aretha",
+  "license": "MIT",
+  "desktopName": "com.aretha.voicept",
+  "scripts": {
+    "test": "node --test tests/qa.cjs",
+    "start": "electron .",
+    "prepare:runtime": "bash scripts/prepare-runtime.sh",
+    "dist:mac": "electron-builder --mac dmg zip --publish never",
+    "dist:linux": "electron-builder --linux AppImage deb --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.aretha.voicept",
+    "productName": "Aretha Voice PT",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Aretha Voice PT usa o microfone para transcrever sua fala localmente.",
+        "NSAppleEventsUsageDescription": "Aretha Voice PT pode enviar o atalho de colar para inserir a transcrição no aplicativo ativo."
+      }
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Utility",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "Aretha Voice PT",
+          "Comment": "Ditado local em português brasileiro",
+          "StartupWMClass": "com.aretha.voicept"
+        }
+      }
+    }
+  },
+  "version": "0.1.0-alpha.1"
+}
