@@ -1,0 +1,14 @@
+config.json
+events-global.jsonl
+server.out.log
+server.err.log
+samples/
+ggml-*.bin
+*.wav
+*.part
+whisper/
+ffmpeg/
+node_modules/
+dist/
+release/
+coverage/
