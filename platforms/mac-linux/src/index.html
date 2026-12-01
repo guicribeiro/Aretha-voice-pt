@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; script-src &apos;self&apos;; style-src &apos;self&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aretha Voice PT</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="brand">
+        <div class="brand-mark" aria-hidden="true">A</div>
+        <div><h1>Aretha Voice PT</h1><p>Ditado em português, processado localmente</p></div>
+      </header>
+      <section class="status-card" aria-live="polite">
+        <span class="status-dot" id="status-dot"></span>
+        <p id="status">Carregando…</p>
+      </section>
+      <label class="field-label" for="device">Microfone</label>
+      <select id="device"><option value="">Selecione um microfone</option></select>
+      <label class="setting-row"><input id="auto-paste" type="checkbox" />
+        <span>Colar automaticamente no aplicativo ativo quando possível</span>
+      </label>
+      <label class="setting-row"><input id="start-at-login" type="checkbox" />
+        <span>Iniciar com o sistema</span>
+      </label>
+      <div class="actions">
+        <button id="toggle" class="primary"><span>Iniciar ditado</span><kbd>Alt+A</kbd></button>
+        <button id="cancel" class="secondary"><span>Cancelar</span><kbd>Alt+X</kbd></button>
+      </div>
+      <p class="privacy-note">Use Alt+A para iniciar/parar e Alt+X para cancelar. No Wayland, revise e copie o texto. O processamento é local.</p>
+    </main>
+    <script src="renderer.js"></script>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; script-src &apos;self&apos;; style-src &apos;self&apos;; base-uri &apos;none&apos;; form-action &apos;none&apos;" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Revisar ditado — Aretha Voice PT</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="preview-shell">
+      <h1>Revise seu ditado</h1>
+      <p class="preview-description">Corrija o texto antes de copiar.</p>
+      <textarea id="transcript" aria-label="Texto transcrito" spellcheck="true"></textarea>
+      <div class="preview-actions">
+        <button id="discard" class="secondary">Descartar</button>
+        <button id="copy" class="primary">Copiar texto</button>
+      </div>
+    </main>
+    <script src="preview.js"></script>
+  </body>
+</html>
