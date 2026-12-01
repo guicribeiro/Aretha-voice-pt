@@ -4,7 +4,7 @@
   Alt+A inicia/para a gravacao. Alt+X cancela.
   Todo o audio e a transcricao ficam na maquina (ffmpeg + whisper.cpp).
   Nada de audio ou texto transcrito vai para o log.
-  v2.2.0-beta.1
+  Version is read from the adjacent install metadata.
 #>
 param(
   [string]$TranscribeFile,
@@ -70,12 +70,21 @@ $script:cfgPath     = Join-Path $script:data 'config.json'
 $script:baseModel   = Join-Path $script:data 'ggml-base.bin'
 $script:smallModel  = Join-Path $script:data 'ggml-small-q5_1.bin'
 $script:vadModel    = Join-Path $script:data 'ggml-silero-v5.1.2.bin'
-  $script:version     = '2.2.0-beta.1'
+  $script:version     = 'source'
+foreach ($metadataName in @('version.json', 'dependencies.json')) {
+  $metadataPath = Join-Path $script:base $metadataName
+  if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { continue }
+  try {
+    $metadata = Get-Content -LiteralPath $metadataPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($metadata.version) { $script:version = [string]$metadata.version; break }
+    if ($metadata.appVersion) { $script:version = [string]$metadata.appVersion; break }
+  } catch {}
+}
 
 $script:cfg = @{
   device           = 'auto'
   language         = 'pt'
-  model            = 'small-q5_1'
+  model            = 'base'
   threads          = 0
   maxSeconds       = 180
   minSeconds       = 0.7
@@ -207,7 +216,6 @@ function Resolve-ModelPath {
     if (-not (Test-Path -LiteralPath $p)) { $p = Join-Path $script:base $file }
     if (Test-Path -LiteralPath $p) { return $p }
   }
-  if (Test-Path -LiteralPath $script:baseModel) { return $script:baseModel }
   return $null
 }
 
@@ -269,8 +277,8 @@ function Normalize-DeviceName([string]$name) {
 }
 
 function Resolve-Device([string]$configured) {
-  $devices = Get-AudioDevices
-  if (-not $devices -or $devices.Count -eq 0) { return $configured }
+  $devices = @(Get-AudioDevices)
+  if ($devices.Count -eq 0) { throw 'Nenhum microfone DirectShow disponivel. Verifique a conexao e a permissao de microfone do Windows.' }
   $name = ($configured -replace '^audio=', '').Trim()
   if ([string]::IsNullOrWhiteSpace($name) -or $name -eq 'auto') {
     return ('audio=' + $devices[0])
@@ -279,11 +287,30 @@ function Resolve-Device([string]$configured) {
   foreach ($device in $devices) {
     if ((Normalize-DeviceName $device) -eq $normalized) { return ('audio=' + $device) }
   }
-  foreach ($device in $devices) {
-    if ($device -like "*$name*") { return ('audio=' + $device) }
+  throw ('O microfone configurado nao esta disponivel: ' + $name + '. Execute doctor e escolha um dispositivo listado, ou defina device como auto.')
+}
+
+function Get-ListenerState {
+  $listenerMutex = $null
+  try {
+    $listenerMutex = [System.Threading.Mutex]::OpenExisting($script:mutexName)
+    try {
+      if ($listenerMutex.WaitOne(0)) {
+        $listenerMutex.ReleaseMutex()
+        return 'stopped'
+      }
+      return 'running'
+    } catch [System.Threading.AbandonedMutexException] {
+      try { $listenerMutex.ReleaseMutex() } catch {}
+      return 'stopped'
+    }
+  } catch [System.Threading.WaitHandleCannotBeOpenedException] {
+    return 'stopped'
+  } catch {
+    return 'unknown'
+  } finally {
+    if ($listenerMutex) { $listenerMutex.Dispose() }
   }
-  Write-Log 'device.fallback'
-  return ('audio=' + $devices[0])
 }
 
 function Get-WavSeconds([string]$path) {
@@ -476,6 +503,15 @@ function Reap-Warmup {
 function Start-Recording {
   if ($script:state -ne 'idle') { return }
   if ((Get-Date) -lt $script:ignoreUntil) { Write-Log 'hotkey.ignored.cooldown'; return }
+  if (-not $script:cfg.testSource) {
+    try {
+      $script:device = Resolve-Device ([string]$script:cfg.device)
+    } catch {
+      Write-Log 'record.microphone.unavailable'
+      Notify $_.Exception.Message
+      return
+    }
+  }
   $script:dir = Join-Path $env:TEMP ('voice-opencode-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force -Path $script:dir | Out-Null
   $script:wav = Join-Path $script:dir 'recording.wav'
@@ -487,7 +523,7 @@ function Start-Recording {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $script:ffmpeg
   if ($script:cfg.testSource) {
-    Write-Log ('record.testSource ' + $script:cfg.testSource)
+    Write-Log 'record.testSource.enabled'
     $psi.Arguments = '-hide_banner -loglevel error -nostats -progress "' + $script:progress + '" -stats_period 0.2 -re -i "' + $script:cfg.testSource + '"' + $filterArg + ' -t ' + [int]$script:cfg.maxSeconds + ' -ar 16000 -ac 1 -c:a pcm_s16le -y "' + $script:wav + '"'
   } else {
     $psi.Arguments = '-hide_banner -loglevel error -nostats -progress "' + $script:progress + '" -stats_period 0.2 -audio_buffer_size 50 -f dshow -i "' + $script:device + '"' + $filterArg + ' -t ' + [int]$script:cfg.maxSeconds + ' -ar 16000 -ac 1 -c:a pcm_s16le -y "' + $script:wav + '"'
@@ -808,7 +844,7 @@ function Show-TranscriptPreview([string]$text) {
   $form.TopMost = $true
   $editor = New-Object System.Windows.Forms.TextBox
   $editor.Multiline = $true
-  $editor.ReadOnly = $true
+  $editor.ReadOnly = $false
   $editor.ScrollBars = 'Vertical'
   $editor.Dock = 'Fill'
   $editor.Text = $text
@@ -830,9 +866,29 @@ function Show-TranscriptPreview([string]$text) {
   $form.Controls.Add($buttons)
   $form.AcceptButton = $copy
   $form.CancelButton = $cancel
+  $timer = New-Object System.Windows.Forms.Timer
+  $timer.Interval = 100
+  $timer.Add_Tick(({
+    $shouldClose = $false
+    if ($script:stopSignal -and $script:stopSignal.WaitOne(0)) {
+      $script:running = $false
+      $script:previewCancelled = $true
+      $shouldClose = $true
+    }
+    $previewMessage = New-Object 'VoiceHotkeyWin+MSG'
+    while ([VoiceHotkeyWin]::PeekMessage([ref]$previewMessage, [IntPtr]::Zero, 0x0312, 0x0312, 1)) {
+      if ([int]$previewMessage.wParam.ToUInt64() -eq 2) {
+        $script:previewCancelled = $true
+        $shouldClose = $true
+      }
+    }
+    if ($shouldClose -and -not $form.IsDisposed) { $form.Close() }
+  }).GetNewClosure())
+  $script:previewCancelled = $false
+  $timer.Start()
   try {
     if ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-      Set-Clipboard -Value $text
+      Set-Clipboard -Value $editor.Text
       Write-Log 'delivery.preview.copy'
     } else {
       Write-Log 'delivery.preview.discard'
@@ -840,8 +896,11 @@ function Show-TranscriptPreview([string]$text) {
   } catch {
     Write-Log 'delivery.preview.error'
   } finally {
+    $timer.Stop()
+    $timer.Dispose()
     $form.Dispose()
   }
+  if ($script:previewCancelled -and $script:running) { Cancel-Operation }
 }
 
 function Finish-Empty([string]$reason) {
@@ -867,7 +926,7 @@ function Save-Sample {
   if (-not $script:cfg.keepRecordings) { return }
   if (-not $script:wav -or -not (Test-Path -LiteralPath $script:wav)) { return }
   try {
-    $dest = Join-Path $script:base 'samples'
+    $dest = Join-Path $script:data 'samples'
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     $name = 'rec-' + (Get-Date).ToString('yyyyMMdd-HHmmss-fff') + '.wav'
     Copy-Item -LiteralPath $script:wav -Destination (Join-Path $dest $name) -Force
@@ -919,30 +978,52 @@ $script:threads = Resolve-Threads
 $script:prompt = Build-Prompt
 $script:useVad = ([bool]$script:cfg.vad) -and (Test-Path -LiteralPath $script:vadModel)
 if ($script:cfg.vad -and -not $script:useVad) { Write-Log 'vad.missing' }
-$script:device = Resolve-Device $script:cfg.device
+$script:device = $null
 
 # ---------------------------------------------------------------------------
 # Modos de diagnostico
 # ---------------------------------------------------------------------------
 if ($ListDevices) {
-  $devices = Get-AudioDevices
-  if ($devices.Count -eq 0) { Write-Output 'no_audio_devices' } else { $devices | ForEach-Object { Write-Output $_ } }
+  $devices = @(Get-AudioDevices)
+  if ($devices.Count -eq 0) { Write-Output 'microphone=no_devices' } else { $devices | ForEach-Object { Write-Output ('microphone=' + $_) } }
   exit 0
 }
 
 if ($Status) {
-  if ($script:modelPath) { Write-Output ('model=' + $script:modelPath) } else { Write-Output 'model=missing' }
+  $diagnosticFailed = $false
+  if ($script:modelPath) { Write-Output ('model=available path=' + $script:modelPath) } else { Write-Output 'model=missing' }
+  if (-not $script:modelPath) { $diagnosticFailed = $true }
+  if (Test-Path -LiteralPath $script:whisper -PathType Leaf) { Write-Output 'whisper=available' } else { Write-Output 'whisper=missing'; $diagnosticFailed = $true }
+  if (Test-Path -LiteralPath $script:ffmpeg -PathType Leaf) { Write-Output 'ffmpeg=available' } else { Write-Output 'ffmpeg=missing'; $diagnosticFailed = $true }
+  if ($script:configError) { Write-Output 'config=invalid defaults=used' } else { Write-Output 'config=valid' }
   Write-Output ('vad=' + $script:useVad)
   Write-Output ('engine=' + $script:cfg.engine)
-  Write-Output ('device=' + $script:device)
+  Write-Output ('device_configured=' + $script:cfg.device)
+  $availableDevices = @(Get-AudioDevices)
+  if ($availableDevices.Count -eq 0) {
+    Write-Output 'microphone=no_devices'
+  } elseif ([string]$script:cfg.device -eq 'auto') {
+    Write-Output 'microphone=ready selection=auto'
+    Write-Output ('device_resolved=' + $availableDevices[0])
+  } else {
+    try {
+      $resolvedDevice = Resolve-Device ([string]$script:cfg.device)
+      Write-Output 'microphone=ready selection=explicit'
+      Write-Output ('device_resolved=' + $resolvedDevice)
+    } catch {
+      Write-Output 'microphone=selected_device_missing'
+    }
+  }
+  Write-Output ('listener=' + (Get-ListenerState))
   Write-Output ('threads=' + $script:threads)
   Write-Output ('prompt=' + $script:prompt)
-  if ($script:cfg.testSource) { Write-Output ('testSource=' + $script:cfg.testSource) }
+  if ($script:cfg.testSource) { Write-Output 'testSource=enabled' }
   Write-Output ('keepRecordings=' + $script:cfg.keepRecordings)
   Write-Output ('log=' + $script:eventLog)
   $servers = Get-CimInstance Win32_Process -Filter "Name = 'whisper-server.exe'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -like ('*' + $script:base + '*') }
   if ($servers) { Write-Output ('owned_server_pids=' + (($servers | ForEach-Object { $_.ProcessId }) -join ',')) } else { Write-Output 'owned_server_pids=none' }
+  if ($diagnosticFailed) { exit 2 }
   exit 0
 }
 

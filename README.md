@@ -1,78 +1,86 @@
-# Voice PT
+# Aretha Voice PT
 
-Ditado de voz local em português brasileiro para o OpenCode Desktop no Windows.
+Aplicativo de ditado por voz local em português. O repositório mantém a instalação PowerShell para Windows e um protótipo desktop para macOS/Linux. A transcrição é feita localmente com Whisper.cpp; gravações e textos não são enviados a um servidor pelo fluxo do aplicativo.
 
-Voice PT grava pelo microfone, transcreve com Whisper.cpp e abre o texto numa janela de prévia. **Alt+A** inicia e encerra a gravação. **Alt+X** cancela. O usuário revisa e copia o texto. O programa não envia mensagens.
+## Estado por plataforma
 
-## Estado do projeto
+| Plataforma | Versão/caminho | Estado |
+| --- | --- | --- |
+| Windows 11 x64 | `2.2.0-beta.2`, instalador PowerShell | Código e testes automatizados disponíveis. A migração de uma instalação pessoal, a instalação limpa no Windows 11 e o microfone físico ainda precisam de aceite manual. |
+| macOS e Linux | `0.1.0-alpha.1`, `platforms/mac-linux/` | Protótipo de código-fonte. Não há instaladores prontos nem validação em máquinas nativas; use apenas para avaliação técnica. |
 
-O código do instalador está na branch principal, mas **ainda não há uma release pronta para instalação**. Os testes automatizados de fonte e uma inicialização em cópia local passaram. A instalação limpa baixando as dependências, o teste com microfone e a migração da instalação antiga ainda não foram validados.
+A versão para macOS/Linux é uma base experimental, não substitui ainda a instalação Windows. Wayland usa revisão manual para colagem; permissões, atalhos globais, áudio, empacotamento e login automático precisam de validação nativa. Veja o [relatório de QA macOS/Linux](platforms/mac-linux/QA-ASTRA.md).
 
-## Requisitos
+## Windows: instalação
 
-- Windows 11 x64.
-- Windows PowerShell 5.1.
-- Microfone e permissão para aplicativos da área de trabalho acessá-lo.
-- Internet durante a primeira instalação para baixar Whisper.cpp, o modelo e FFmpeg.
-- Aproximadamente 1 GB de espaço livre temporário para downloads e extração.
+Requisitos: Windows 11 x64, Windows PowerShell 5.1, microfone habilitado para aplicativos desktop e internet na primeira instalação.
 
-Depois da instalação, a transcrição roda localmente e pode funcionar sem internet.
+Na pasta do repositório, execute:
 
-## Instalação pelo PowerShell
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\install.ps1
+```
 
-Baixe o código da branch principal como ZIP pelo GitHub e extraia. Confira os arquivos antes de executar. Se o Windows bloquear os scripts por causa da política RemoteSigned, desbloqueie os scripts da cópia verificada:
+Para migrar preferências compatíveis da instalação antiga em `%USERPROFILE%\.local\share\voice-opencode`:
 
-    Get-ChildItem -Path . -Filter *.ps1 | Unblock-File
+```powershell
+.\install.ps1 -MigrateLegacy
+```
 
-Na pasta extraída, execute:
+A instalação usa `%LOCALAPPDATA%\Voice-PT`; o instalador preserva a pasta antiga e cria uma cópia de segurança das configurações antes da migração. O perfil padrão inicia com prévia para revisão. Para ativar inicialização com o Windows, use `-StartWithWindows`.
 
-    .\install.ps1
+Atalhos: `Alt+A` inicia/encerra a gravação; `Alt+X` cancela. Para verificar a instalação:
 
-O instalador cria a instalação do usuário em %LOCALAPPDATA%\Voice-PT. Baixa versões fixadas de Whisper.cpp, do modelo Whisper Base multilíngue e do FFmpeg, confere os hashes SHA-256 e prepara o programa. Não requer privilégios administrativos, Git, Node.js ou WinGet.
+```powershell
+& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" doctor
+```
 
-Para iniciar automaticamente com o Windows:
+Veja mais detalhes, rollback e desinstalação em [`docs/windows.md`](docs/windows.md).
 
-    .\install.ps1 -StartWithWindows
+## macOS e Linux: protótipo de desenvolvimento
 
-A instalação nova usa Whisper Base, execução pela CLI, VAD desligado e prévia da transcrição. O início automático fica desativado por padrão.
+O código e os pré-requisitos ficam em [`platforms/mac-linux/README.md`](platforms/mac-linux/README.md). Use Node.js 24 em um Mac ou Linux. O primeiro uso requer FFmpeg, CMake e compilador C/C++; o script prepara o Whisper.cpp e baixa o modelo multilíngue em uma pasta privada do usuário.
 
-## Uso e diagnóstico
+```sh
+cd platforms/mac-linux
+npm install
+npm run prepare:runtime
+npm start
+```
 
-Verifique os arquivos, a configuração e os microfones encontrados:
+O protótipo usa `Alt+A` para gravar/parar e `Alt+X` para cancelar. Por padrão, apresenta a transcrição para revisão. Colagem automática é opcional e depende das permissões do macOS ou do X11; no Wayland, use revisão e copiar/colar. Os atalhos ainda não são configuráveis.
 
-    & "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" doctor
-
-Inicie ou encerre o listener:
-
-    & "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" start
-    & "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" stop
-
-No modo automático, o programa usa o primeiro dispositivo enumerado pelo FFmpeg. Se o computador tiver mais de um microfone, confira a saída de doctor e selecione o dispositivo no config.json dentro da pasta data.
-
-A inicialização confirma o registro de Alt+A e Alt+X. Se outro programa já usa uma dessas combinações, libere o atalho ou altere recordHotkey e cancelHotkey no arquivo de configuração.
-
-## Migração da versão anterior
-
-A opção .\install.ps1 -MigrateLegacy importa algumas preferências da instalação em .local/share/voice-opencode. Ela muda o perfil para Base/CLI/prévia. Faça cópia de segurança do config.json e da pasta antiga antes da migração. A migração ainda não foi validada numa instalação real, então use-a depois de testar a instalação limpa.
-
-## Arquivos e privacidade
-
-Configuração, logs e modelos ficam em %LOCALAPPDATA%\Voice-PT\data. O projeto não inclui configuração pessoal, áudio, transcrições, modelos ou executáveis no repositório.
-
-A primeira instalação baixa software de terceiros. Depois dela, gravação e transcrição ocorrem localmente. Por padrão, o áudio de teste não é mantido. Os logs registram eventos técnicos, sem áudio ou texto transcrito.
-
-## Dependências e licenças
-
-As versões, origens e hashes dos downloads estão em dependencies.json. Whisper.cpp e o modelo vêm do projeto whisper.cpp. O FFmpeg 7.1.1 full build usa GPL-3.0-or-later. Leia THIRD-PARTY-NOTICES.md e as licenças upstream antes de redistribuir um pacote que contenha dependências.
+Não há instaladores DMG, AppImage ou DEB publicados. As instruções de empacotamento são experimentais e precisam de build e testes em cada plataforma e arquitetura.
 
 ## Testes
 
-Execute os testes de parser, configuração, isolamento de parada e leitura de WAV com:
+Windows PowerShell 5.1:
 
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
+```
 
-Esse teste não verifica downloads, qualidade de transcrição, microfone ou integração visual com o OpenCode Desktop.
+macOS/Linux (Node.js):
+
+```sh
+cd platforms/mac-linux
+npm test
+bash -n scripts/prepare-runtime.sh
+```
+
+Os testes locais de código não substituem testes de fala e microfone em equipamento real. A matriz e os limites atuais de validação estão nos relatórios de QA por plataforma.
+
+## Privacidade e dependências
+
+A gravação e inferência são locais depois de instalar os componentes. A primeira instalação Windows e a preparação macOS/Linux baixam componentes de seus projetos upstream. Modelos, binários, configuração pessoal, áudio e transcrições não devem ser adicionados ao Git. Consulte [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) e [`platforms/mac-linux/THIRD-PARTY-NOTICES.md`](platforms/mac-linux/THIRD-PARTY-NOTICES.md) antes de redistribuir binários.
+
+## Mais informações
+
+- [Histórico de versões](CHANGELOG.md)
+- [Instalação e recuperação no Windows](docs/windows.md)
+- [Relatório de QA macOS/Linux](platforms/mac-linux/QA-ASTRA.md)
 
 ## Licença
 
-O código do Voice PT está sob a licença MIT. Modelos e dependências mantêm suas próprias licenças.
+O código do projeto está sob MIT. Whisper.cpp, modelo Whisper e FFmpeg mantêm suas próprias licenças.

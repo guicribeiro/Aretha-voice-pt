@@ -10,14 +10,31 @@ try {
   $instanceId = ([BitConverter]::ToString($instanceHash.ComputeHash($instanceBytes)) -replace '-', '').Substring(0, 16)
 } finally { $instanceHash.Dispose() }
 $readyName = 'Local\VoicePTReady_' + $instanceId
+$mutexName = 'Local\VoicePTListener_' + $instanceId
+$existing = $null
+try {
+  $existing = [System.Threading.Mutex]::OpenExisting($mutexName)
+  if (-not $existing.WaitOne(0)) {
+    Write-Output 'started already_running=true'
+    exit 0
+  }
+  $existing.ReleaseMutex()
+} catch [System.Threading.WaitHandleCannotBeOpenedException] {
+} catch [System.Threading.AbandonedMutexException] {
+  try { $existing.ReleaseMutex() } catch {}
+} finally {
+  if ($existing) { $existing.Dispose() }
+}
 $created = $false
 $ready = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, $readyName, [ref]$created)
 try {
   $p = Start-Process -FilePath $powershell -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-File', ('"' + $voiceScript + '"')) -WindowStyle Hidden -PassThru
   if (-not $ready.WaitOne(10000)) {
+    if (-not $p.HasExited) { try { $p.Kill(); $p.WaitForExit(3000) | Out-Null } catch {} }
     if ($p.HasExited) { throw ('Voice PT encerrou na inicialização. Código: ' + $p.ExitCode) }
     throw 'Voice PT não confirmou o registro dos atalhos em 10 segundos.'
   }
+  if ($p.HasExited) { throw ('Voice PT encerrou depois de registrar os atalhos. Codigo: ' + $p.ExitCode) }
   Write-Output ('started pid=' + $p.Id)
 } finally {
   $ready.Dispose()
