@@ -180,10 +180,25 @@ function Test-WhisperModel([string]$WhisperExe, [string]$FfmpegExe, [string]$Mod
 }
 
 function Save-JsonAtomic([string]$Path, $Value) {
-  $temporary = $Path + '.new'
+  $suffix = [guid]::NewGuid().ToString('N')
+  $temporary = $Path + '.' + $suffix + '.new'
+  $backup = $Path + '.' + $suffix + '.bak'
   $Value | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $temporary -Encoding UTF8
-  if (Test-Path -LiteralPath $Path) { [IO.File]::Replace($temporary, $Path, $null) }
-  else { [IO.File]::Move($temporary, $Path) }
+  try {
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+      [IO.File]::Replace($temporary, $Path, $backup)
+      Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+    } else {
+      [IO.File]::Move($temporary, $Path)
+    }
+  } catch {
+    if ((Test-Path -LiteralPath $backup -PathType Leaf) -and -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+      [IO.File]::Move($backup, $Path)
+    }
+    throw
+  } finally {
+    Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue
+  }
 }
 
 function Copy-VerifiedFile([string]$Source, [string]$Destination) {

@@ -160,7 +160,7 @@ $installerAst = [System.Management.Automation.Language.Parser]::ParseInput($inst
 $integrityFunctions = $installerAst.FindAll({
   param($node)
   $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles')
+    $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles', 'Save-JsonAtomic')
 }, $true)
 foreach ($functionAst in $integrityFunctions) { Invoke-Expression $functionAst.Extent.Text }
 function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -184,6 +184,13 @@ try {
   if (-not (Test-InstallFiles $integrityRoot)) { throw 'A valid staged file inventory should pass installation integrity checks.' }
   [IO.File]::WriteAllBytes((Join-Path $integrityRoot 'ffmpeg\node_modules\ffmpeg-static\ffmpeg.exe'), [byte[]](3, 2, 1))
   if (Test-InstallFiles $integrityRoot) { throw 'A modified installed dependency must be detected for repair.' }
+
+  $atomicPath = Join-Path $integrityRoot 'atomic.json'
+  Save-JsonAtomic $atomicPath @{ version = 'before' }
+  Save-JsonAtomic $atomicPath @{ version = 'after' }
+  $atomicValue = Get-Content -LiteralPath $atomicPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($atomicValue.version -ne 'after') { throw 'Atomic JSON replacement did not preserve the new configuration.' }
+  if (Get-ChildItem -LiteralPath $integrityRoot -Filter 'atomic.json.*.bak' -File) { throw 'Atomic JSON replacement left a backup file behind.' }
 } finally {
   Remove-Item -LiteralPath $integrityRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
