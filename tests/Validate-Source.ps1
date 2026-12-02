@@ -29,12 +29,13 @@ $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom
 if ($config.deliveryMode -ne 'preview') { throw 'Preview must be the example delivery mode.' }
 if ($config.device -ne 'auto') { throw 'The example must not bind to a personal microphone name.' }
 if ($config.keepRecordings) { throw 'Recordings must be disabled by default.' }
-if ($config.schemaVersion -ne 2 -or $config.language -ne 'pt' -or $config.alternateLanguage -ne 'en' -or $config.languageHotkey -ne 'alt+l') { throw 'The Universal profile must define its versioned PT/EN defaults.' }
+if ($config.schemaVersion -ne 2 -or $config.language -ne 'pt' -or $config.alternateLanguage -ne 'en' -or -not $config.startInAuto -or $config.languageHotkey -ne 'alt+l') { throw 'The Universal profile must enable automatic PT/EN transcription and retain PT/EN manual preferences.' }
 foreach ($term in @('GitHub', 'pull request', 'merge', 'main')) {
   if ($config.vocabulary -notcontains $term) { throw ('The bilingual glossary is missing its default term: ' + $term) }
 }
+if ($config.vocabulary -notcontains 'landing page') { throw 'The shared glossary must include landing page.' }
 $manifest = Get-Content -LiteralPath (Join-Path $projectRoot 'dependencies.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.appVersion -ne '2.3.0-beta.1') { throw 'The dependency manifest must be the single source for the beta version.' }
+if ($manifest.appVersion -ne '2.3.0-beta.2') { throw 'The dependency manifest must be the single source for the beta version.' }
 
 $source = Get-Content -LiteralPath (Join-Path $projectRoot 'global-voice.ps1') -Raw -Encoding UTF8
 $stopBlock = ($source -split 'if \(\$Stop\) \{', 2)[1] -split 'exit 0', 2 | Select-Object -First 1
@@ -77,18 +78,26 @@ $languageFunctions = [System.Management.Automation.Language.Parser]::ParseInput(
 ).FindAll({
   param($node)
   $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -in @('Normalize-Language', 'Build-Prompt', 'Get-KeySpec', 'ConvertTo-WindowsArgument')
+  $node.Name -in @('Normalize-Language', 'Normalize-TranscriptionMode', 'Normalize-AutoPreference', 'Get-NextTranscriptionMode', 'Build-Prompt', 'Get-KeySpec', 'ConvertTo-WindowsArgument')
 }, $true)
 foreach ($functionAst in $languageFunctions) { Invoke-Expression $functionAst.Extent.Text }
 if ((Normalize-Language 'pt_BR') -ne 'pt' -or (Normalize-Language 'en-US') -ne 'en' -or (Normalize-Language 'fr') -ne $null) { throw 'Language normalization must accept PT/EN variants and reject unsupported languages.' }
+if ((Normalize-TranscriptionMode 'auto') -ne 'auto' -or (Normalize-TranscriptionMode 'pt-BR') -ne 'pt' -or (Normalize-TranscriptionMode 'en-US') -ne 'en' -or (Normalize-TranscriptionMode 'fr') -ne $null) { throw 'Transcription modes must support Auto, PT and EN only.' }
+if ((Normalize-AutoPreference $false $true) -ne $false -or (Normalize-AutoPreference 'false' $true) -ne $false -or (Normalize-AutoPreference 'invalid' $true) -ne $true) { throw 'Auto mode preference must parse booleans and use its documented default.' }
+if ((Get-NextTranscriptionMode 'auto' 'pt' 'en') -ne 'pt' -or (Get-NextTranscriptionMode 'pt' 'pt' 'en') -ne 'en' -or (Get-NextTranscriptionMode 'en' 'pt' 'en') -ne 'auto') { throw 'The language hotkey must cycle Auto, PT and EN.' }
 if ((Get-KeySpec 'alt+l').vk -ne [int][char]'L') { throw 'The language hotkey parser must recognize Alt+L.' }
 if (Get-KeySpec 'alt+alt+l') { throw 'Duplicate hotkey modifiers must be rejected.' }
 if (Get-KeySpec 'alt+l+x') { throw 'Ambiguous hotkeys with multiple keys must be rejected.' }
-$script:cfg = @{ vocabulary = @('GitHub', 'pull request', 'C#', 'drop"quote', 'line' + [char]13 + 'break') }
+$script:cfg = @{ vocabulary = @('landing page', 'GitHub', 'pull request', 'C#', 'drop"quote', 'line' + [char]13 + 'break') }
 $englishPrompt = Build-Prompt 'en'
 $portuguesePrompt = Build-Prompt 'pt'
+$automaticPrompt = Build-Prompt 'auto'
 if ($englishPrompt -notmatch '^English\.' -or $englishPrompt -notmatch ' Terms:' -or $englishPrompt -match 'Termos:' -or $portuguesePrompt -notmatch '^Portugues do Brasil\.' -or $portuguesePrompt -notmatch ' Termos:') { throw 'The speech prompt must follow the selected language.' }
-if ($englishPrompt.Length -gt 220 -or $portuguesePrompt.Length -gt 220 -or $englishPrompt.Contains([char]34) -or $englishPrompt.Contains([char]13)) { throw 'The speech prompt must be bounded and safe for native process arguments.' }
+if ($automaticPrompt -notmatch '^Portuguese or English\.' -or $automaticPrompt -notmatch 'landing page') { throw 'Auto mode must receive bilingual context and the shared glossary.' }
+if ($englishPrompt.Length -gt 220 -or $portuguesePrompt.Length -gt 220 -or $automaticPrompt.Length -gt 220 -or $englishPrompt.Contains([char]34) -or $englishPrompt.Contains([char]13)) { throw 'The speech prompt must be bounded and safe for native process arguments.' }
+$script:cfg = @{ vocabulary = @(('A' * 211), 'C#') }
+$boundedPrompt = Build-Prompt 'auto'
+if ($boundedPrompt -notmatch 'C#') { throw 'Glossary collection must continue after an item that exceeds the prompt budget.' }
 if ((ConvertTo-WindowsArgument 'C:\Audio and Files\voice.wav') -ne '"C:\Audio and Files\voice.wav"') { throw 'Windows process argument quoting must preserve spaces.' }
 if ((ConvertTo-WindowsArgument ('C:\folder with space\' )) -ne '"C:\folder with space\\"') { throw 'Windows process argument quoting must preserve a trailing backslash.' }
 
@@ -192,7 +201,7 @@ $installerAst = [System.Management.Automation.Language.Parser]::ParseInput($inst
 $integrityFunctions = $installerAst.FindAll({
   param($node)
   $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles', 'Save-JsonAtomic', 'Normalize-LanguagePreference', 'Get-HotkeyIdentity', 'Normalize-HotkeyPreference', 'Merge-Vocabulary', 'Get-LegacyListenerInstanceId', 'Test-LegacyListenerRunning')
+  $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles', 'Save-JsonAtomic', 'Normalize-LanguagePreference', 'Normalize-AutoPreference', 'Get-HotkeyIdentity', 'Normalize-HotkeyPreference', 'Merge-Vocabulary', 'Merge-ConfigurationDefaults', 'Get-LegacyListenerInstanceId', 'Test-LegacyListenerRunning')
 }, $true)
 foreach ($functionAst in $integrityFunctions) { Invoke-Expression $functionAst.Extent.Text }
 if ((Normalize-LanguagePreference 'pt-BR' 'pt') -ne 'pt' -or (Normalize-LanguagePreference 'en_GB' 'pt') -ne 'en') { throw 'Installer migration must normalize language-region codes.' }
@@ -200,6 +209,16 @@ if ((Normalize-HotkeyPreference 'ctrl+alt+l' 'alt+l' 'alt+a' 'alt+x') -ne 'alt+c
 if ((Normalize-HotkeyPreference 'alt+a' 'alt+l' 'alt+a' 'alt+x') -ne 'alt+l') { throw 'Installer migration must replace a language hotkey that conflicts with recording.' }
 $mergedVocabulary = Merge-Vocabulary @('GitHub', 'pull request') @('GitHub', 'Renata')
 if ($mergedVocabulary.Count -ne 3 -or $mergedVocabulary -notcontains 'Renata') { throw 'Installer migration must retain unique default and personal glossary entries.' }
+$mergedExistingVocabulary = Merge-Vocabulary @('landing page', 'GitHub') @('GitHub', 'Renata')
+if ($mergedExistingVocabulary.Count -ne 3 -or $mergedExistingVocabulary[0] -ne 'landing page' -or $mergedExistingVocabulary -notcontains 'Renata') { throw 'Installer updates must add the shared defaults and preserve personal glossary terms.' }
+if ((Normalize-AutoPreference $false $true) -ne $false -or (Normalize-AutoPreference 'false' $true) -ne $false) { throw 'Installer must preserve an explicit manual-language startup choice.' }
+$existingConfig = [pscustomobject]@{ language = 'en'; vocabulary = @('GitHub', 'My Term') }
+$defaultConfig = [pscustomobject]@{ startInAuto = $true; vocabulary = @('landing page', 'GitHub') }
+$upgradeResult = Merge-ConfigurationDefaults $existingConfig $defaultConfig
+if (-not $upgradeResult.Changed -or -not $existingConfig.startInAuto -or $existingConfig.vocabulary -notcontains 'landing page' -or $existingConfig.vocabulary -notcontains 'My Term') { throw 'Universal upgrades must enable Auto and merge new glossary terms without removing personal terms.' }
+$manualConfig = [pscustomobject]@{ language = 'en'; startInAuto = $false; vocabulary = @('My Term') }
+$manualResult = Merge-ConfigurationDefaults $manualConfig $defaultConfig
+if (-not $manualResult.Changed -or $manualConfig.startInAuto -or $manualConfig.vocabulary -notcontains 'landing page') { throw 'Universal upgrades must preserve manual startup selection while merging defaults.' }
 $legacyInstancePath = Join-Path $env:TEMP ('aretha-voice-universal-legacy-' + [guid]::NewGuid().ToString('N'))
 if ((Get-LegacyListenerInstanceId $legacyInstancePath) -notmatch '^[A-F0-9]{16}$') { throw 'Legacy listener path identifiers must remain deterministic.' }
 foreach ($expected in @('StartupFolder', 'LegacyInstallRoot', "`$legacyStartupPath + '.migrated'", "Join-Path `$LegacyRoot 'global-voice.ps1'", 'Local\VoicePTListener', 'Get-CimInstance Win32_Process', 'Multiple or unrecognized legacy listeners are present', 'Stop-LegacyListener ([string]$legacyActive.versionPath)', 'if ($listenerWasRunning -or $legacyListenerWasRunning)')) {

@@ -357,6 +357,28 @@ function Merge-Vocabulary($Defaults, $Legacy) {
   return ,@($result.ToArray())
 }
 
+function Normalize-AutoPreference($Value, [bool]$Default = $true) {
+  if ($Value -is [bool]) { return $Value }
+  if ($null -eq $Value) { return $Default }
+  $parsed = $false
+  if ([bool]::TryParse([string]$Value, [ref]$parsed)) { return $parsed }
+  return $Default
+}
+
+function Merge-ConfigurationDefaults($Current, $Defaults) {
+  $currentVocabulary = @($Current.vocabulary | ForEach-Object { [string]$_ })
+  $mergedVocabulary = Merge-Vocabulary $Defaults.vocabulary $Current.vocabulary
+  $currentVocabularyText = [string]::Join([char]0, [string[]]$currentVocabulary)
+  $mergedVocabularyText = [string]::Join([char]0, [string[]]$mergedVocabulary)
+  $startInAutoExists = $Current.PSObject.Properties.Name -contains 'startInAuto'
+  $startInAuto = Normalize-AutoPreference $Current.startInAuto ([bool]$Defaults.startInAuto)
+  $changed = (-not $startInAutoExists) -or ($startInAuto -ne [bool]$Current.startInAuto) -or ($mergedVocabularyText -cne $currentVocabularyText)
+  if ($startInAutoExists) { $Current.startInAuto = $startInAuto }
+  else { $Current | Add-Member -NotePropertyName startInAuto -NotePropertyValue $startInAuto }
+  $Current.vocabulary = $mergedVocabulary
+  return [pscustomobject]@{ Config = $Current; Changed = $changed }
+}
+
 try {
   if ([Environment]::Is64BitOperatingSystem -eq $false) { throw 'Aretha Voice Universal requires Windows x64.' }
   if ($MigrateLegacy) {
@@ -486,11 +508,12 @@ try {
   if ($MigrateLegacy) {
     $newConfig = Get-Content -LiteralPath (Join-Path $packageRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $UseDefaultProfile) {
-        foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
+        foreach ($key in @('device', 'language', 'alternateLanguage', 'startInAuto', 'languageHotkey', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
         if ($null -ne $legacyConfig.$key) { $newConfig | Add-Member -NotePropertyName $key -NotePropertyValue $legacyConfig.$key -Force }
       }
         $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'
         $newConfig.alternateLanguage = Normalize-LanguagePreference ([string]$newConfig.alternateLanguage) 'en'
+        $newConfig.startInAuto = Normalize-AutoPreference $newConfig.startInAuto $true
         if ($newConfig.alternateLanguage -eq $newConfig.language) {
           $newConfig.alternateLanguage = if ($newConfig.language -eq 'pt') { 'en' } else { 'pt' }
         }
@@ -519,6 +542,7 @@ try {
       }
       $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'
       $newConfig.alternateLanguage = Normalize-LanguagePreference ([string]$newConfig.alternateLanguage) 'en'
+      $newConfig.startInAuto = Normalize-AutoPreference $newConfig.startInAuto $true
       if ($newConfig.alternateLanguage -eq $newConfig.language) {
         $newConfig.alternateLanguage = if ($newConfig.language -eq 'pt') { 'en' } else { 'pt' }
       }
@@ -538,6 +562,17 @@ try {
   } elseif (-not (Test-Path -LiteralPath $configPath)) {
     Copy-Item -LiteralPath (Join-Path $packageRoot 'config.example.json') -Destination $configPath
     $createdConfig = $true
+  } else {
+    $existingConfig = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $defaultConfig = Get-Content -LiteralPath (Join-Path $packageRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $mergeResult = Merge-ConfigurationDefaults $existingConfig $defaultConfig
+    if ($mergeResult.Changed) {
+      $configBackupPath = $configPath + '.pre-universal-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
+      Copy-Item -LiteralPath $configPath -Destination $configBackupPath
+      $updatedConfigPath = $configPath + '.new'
+      $mergeResult.Config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $updatedConfigPath -Encoding UTF8
+      Move-Item -LiteralPath $updatedConfigPath -Destination $configPath -Force
+    }
   }
 
   $active = @{ version = $version; versionPath = $versionRoot; dataPath = $dataRoot }

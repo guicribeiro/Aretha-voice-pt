@@ -3,6 +3,7 @@
   "device": "auto",
   "language": "pt",
   "alternateLanguage": "en",
+  "startInAuto": true,
   "languageHotkey": "alt+l",
   "model": "base",
   "threads": 0,
@@ -14,6 +15,7 @@
   "serverPort": 18090,
   "vad": false,
   "vocabulary": [
+    "landing page",
     "OpenCode",
     "GitHub",
     "pull request",

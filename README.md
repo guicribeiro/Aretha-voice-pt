@@ -6,10 +6,10 @@ Ditado local para desktop com suporte explícito a português brasileiro e ingl�
 
 | Plataforma | Versão | Estado |
 | --- | --- | --- |
-| Windows 11 x64 | 2.3.0-beta.1 | Prévia com modos PT-BR e EN, troca por Alt+L e migração compatível com a instalação anterior. Validação de código passou. Instalação limpa, migração real e microfone físico ainda precisam de aceite. |
+| Windows 11 x64 | 2.3.0-beta.2 | Prévia com Auto PT/EN como modo inicial, glossário compartilhado e troca manual PT/EN por Alt+L. A validação automatizada precisa passar; benchmark de 120 gravações e microfone físico estão pendentes. |
 | macOS e Linux | 0.1.0-alpha.1 | Protótipo Electron para avaliação. Não há instaladores publicados nem compatibilidade confirmada em máquinas nativas. |
 
-O modo inicial é português brasileiro. Selecione o idioma antes de começar a gravação; a escolha e o glossário ficam fixos durante cada sessão. O modo automático fica para depois de um benchmark com fala real.
+O modo inicial detecta automaticamente português ou inglês. O resultado de fala que mistura os idiomas precisa ser conferido, pois a identificação inicial do idioma não garante acerto de cada termo estrangeiro. Pressione Alt+L para alternar Auto, Português e English. O modo escolhido e o glossário compartilhado ficam fixos durante cada gravação. Você pode definir `startInAuto` como `false` em `config.json` para iniciar no idioma manual salvo.
 
 ## Windows
 
@@ -40,9 +40,9 @@ Para conferir a instalação:
 | --- | --- |
 | Alt+A | Inicia ou encerra a gravação |
 | Alt+X | Cancela a gravação ou transcrição |
-| Alt+L | Alterna entre português brasileiro e inglês |
+| Alt+L | Alterna entre Auto, português brasileiro e inglês |
 
-As preferências ficam em %LOCALAPPDATA%\Aretha Voice Universal\data\config.json. O glossário ajuda a preservar nomes e termos técnicos. Para reverter uma atualização:
+As preferências e o glossário ficam em %LOCALAPPDATA%\Aretha Voice Universal\data\config.json. O instalador adiciona os termos padrão novos e preserva seus termos pessoais. O glossário orienta o Whisper, mas não garante uma expressão em toda pronúncia. Para reverter uma atualização:
 
     & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" rollback
 
