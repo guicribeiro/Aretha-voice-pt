@@ -1,4 +1,4 @@
-# Aretha Voice PT — macOS e Linux (alpha)
+# Aretha Voice Universal — macOS e Linux (alpha)
 
 Este diretório contém o protótipo multiplataforma de código-fonte **0.1.0-alpha.1**. Ele pode ser avaliado em máquinas macOS/Linux, mas ainda não é uma distribuição pronta para uso diário. Não há instaladores publicados; permissões e áudio precisam de QA em sistemas nativos.
 
@@ -52,7 +52,7 @@ npm run prepare:runtime
 npm start
 ```
 
-No macOS, o runtime fica em `~/Library/Application Support/Aretha Voice PT/runtime`. No Linux, fica em `${XDG_DATA_HOME:-~/.local/share}/aretha-voice-pt/runtime`.
+No macOS, o runtime fica em `~/Library/Application Support/Aretha Voice PT/runtime`; no Linux, fica em `${XDG_DATA_HOME:-~/.local/share}/aretha-voice-pt/runtime`. Os diretórios legados permanecem iguais durante esta prévia para preservar os dados locais existentes.
 
 ## Como usar
 

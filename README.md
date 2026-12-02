@@ -1,86 +1,86 @@
-# Aretha Voice PT
+# Aretha Voice Universal
 
-Aplicativo de ditado por voz local em português. O repositório mantém a instalação PowerShell para Windows e um protótipo desktop para macOS/Linux. A transcrição é feita localmente com Whisper.cpp; gravações e textos não são enviados a um servidor pelo fluxo do aplicativo.
+Ditado local para desktop com suporte explícito a português brasileiro e inglês. A fala é reconhecida no computador com Whisper.cpp. O produto agora se chama **Aretha Voice Universal**; o histórico e os releases continuam no repositório existente **Aretha-voice-pt**.
 
 ## Estado por plataforma
 
-| Plataforma | Versão/caminho | Estado |
+| Plataforma | Versão | Estado |
 | --- | --- | --- |
-| Windows 11 x64 | `2.2.0-beta.2`, instalador PowerShell | Código e testes automatizados disponíveis. A migração de uma instalação pessoal, a instalação limpa no Windows 11 e o microfone físico ainda precisam de aceite manual. |
-| macOS e Linux | `0.1.0-alpha.1`, `platforms/mac-linux/` | Protótipo de código-fonte. Não há instaladores prontos nem validação em máquinas nativas; use apenas para avaliação técnica. |
+| Windows 11 x64 | 2.3.0-beta.1 | Prévia com modos PT-BR e EN, troca por Alt+L e migração compatível com a instalação anterior. Validação de código passou. Instalação limpa, migração real e microfone físico ainda precisam de aceite. |
+| macOS e Linux | 0.1.0-alpha.1 | Protótipo Electron para avaliação. Não há instaladores publicados nem compatibilidade confirmada em máquinas nativas. |
 
-A versão para macOS/Linux é uma base experimental, não substitui ainda a instalação Windows. Wayland usa revisão manual para colagem; permissões, atalhos globais, áudio, empacotamento e login automático precisam de validação nativa. Veja o [relatório de QA macOS/Linux](platforms/mac-linux/QA-ASTRA.md).
+O modo inicial é português brasileiro. Selecione o idioma antes de começar a gravação; a escolha e o glossário ficam fixos durante cada sessão. O modo automático fica para depois de um benchmark com fala real.
 
-## Windows: instalação
+## Windows
 
 Requisitos: Windows 11 x64, Windows PowerShell 5.1, microfone habilitado para aplicativos desktop e internet na primeira instalação.
 
-Na pasta do repositório, execute:
+Na pasta do projeto, execute:
 
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\install.ps1
-```
+    Set-ExecutionPolicy -Scope Process Bypass
+    .\install.ps1
 
-Para migrar preferências compatíveis da instalação antiga em `%USERPROFILE%\.local\share\voice-opencode`:
+O diretório padrão é %LOCALAPPDATA%\Aretha Voice Universal. O primeiro uso mostra a transcrição para revisão antes de copiá-la.
 
-```powershell
-.\install.ps1 -MigrateLegacy
-```
+### Migrar a instalação anterior
 
-A instalação usa `%LOCALAPPDATA%\Voice-PT`; o instalador preserva a pasta antiga e cria uma cópia de segurança das configurações antes da migração. O perfil padrão inicia com prévia para revisão. Para ativar inicialização com o Windows, use `-StartWithWindows`.
+Para migrar preferências e o atalho da instalação antiga, execute:
 
-Atalhos: `Alt+A` inicia/encerra a gravação; `Alt+X` cancela. Para verificar a instalação:
+    .\install.ps1 -MigrateLegacy
 
-```powershell
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" doctor
-```
+O instalador reconhece a instalação OpenCode em %USERPROFILE%\.local\share\voice-opencode, inclusive a estrutura antiga que inicia global-voice.ps1 diretamente e não possui active.json. Também reconhece a instalação anterior em %LOCALAPPDATA%\Voice-PT. A migração salva uma cópia das configurações e do atalho antigo, mantém a origem intacta e tenta transferir o listener somente quando consegue identificar com segurança o processo. Em caso de falha, tenta reativar a versão anterior.
 
-Veja mais detalhes, rollback e desinstalação em [`docs/windows.md`](docs/windows.md).
+Para conferir a instalação:
 
-## macOS e Linux: protótipo de desenvolvimento
+    & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" doctor
 
-O código e os pré-requisitos ficam em [`platforms/mac-linux/README.md`](platforms/mac-linux/README.md). Use Node.js 24 em um Mac ou Linux. O primeiro uso requer FFmpeg, CMake e compilador C/C++; o script prepara o Whisper.cpp e baixa o modelo multilíngue em uma pasta privada do usuário.
+### Atalhos e configurações
 
-```sh
-cd platforms/mac-linux
-npm install
-npm run prepare:runtime
-npm start
-```
+| Atalho | Ação |
+| --- | --- |
+| Alt+A | Inicia ou encerra a gravação |
+| Alt+X | Cancela a gravação ou transcrição |
+| Alt+L | Alterna entre português brasileiro e inglês |
 
-O protótipo usa `Alt+A` para gravar/parar e `Alt+X` para cancelar. Por padrão, apresenta a transcrição para revisão. Colagem automática é opcional e depende das permissões do macOS ou do X11; no Wayland, use revisão e copiar/colar. Os atalhos ainda não são configuráveis.
+As preferências ficam em %LOCALAPPDATA%\Aretha Voice Universal\data\config.json. O glossário ajuda a preservar nomes e termos técnicos. Para reverter uma atualização:
 
-Não há instaladores DMG, AppImage ou DEB publicados. As instruções de empacotamento são experimentais e precisam de build e testes em cada plataforma e arquitetura.
+    & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" rollback
 
-## Testes
+Mais detalhes estão em [docs/windows.md](docs/windows.md).
+
+## macOS e Linux
+
+O protótipo de desenvolvimento fica em [platforms/mac-linux](platforms/mac-linux/). Ele precisa de Node.js 24, FFmpeg, CMake e compilador C/C++ para preparar o Whisper.cpp e o modelo local.
+
+    cd platforms/mac-linux
+    npm install
+    npm run prepare:runtime
+    npm start
+
+Esses passos são para desenvolvimento. Atalhos, permissões de microfone, colagem e empacotamento ainda precisam de ensaios no macOS, GNOME, KDE e Wayland.
+
+## Validação
 
 Windows PowerShell 5.1:
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
-```
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
 
-macOS/Linux (Node.js):
+Protótipo macOS/Linux:
 
-```sh
-cd platforms/mac-linux
-npm test
-bash -n scripts/prepare-runtime.sh
-```
+    cd platforms/mac-linux
+    npm test
+    bash -n scripts/prepare-runtime.sh
 
-Os testes locais de código não substituem testes de fala e microfone em equipamento real. A matriz e os limites atuais de validação estão nos relatórios de QA por plataforma.
+Esses testes automatizados não substituem instalação limpa, migração completa e avaliação com microfone físico. O status conhecido está descrito na tabela de plataformas e nos relatórios de QA.
 
 ## Privacidade e dependências
 
-A gravação e inferência são locais depois de instalar os componentes. A primeira instalação Windows e a preparação macOS/Linux baixam componentes de seus projetos upstream. Modelos, binários, configuração pessoal, áudio e transcrições não devem ser adicionados ao Git. Consulte [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) e [`platforms/mac-linux/THIRD-PARTY-NOTICES.md`](platforms/mac-linux/THIRD-PARTY-NOTICES.md) antes de redistribuir binários.
+Depois da instalação, o áudio e a transcrição são processados localmente. A instalação inicial baixa componentes fixados por versão e hash em dependencies.json. Configurações pessoais, gravações, transcrições, modelos e binários não devem ser adicionados ao Git. Consulte [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) e [o aviso do protótipo](platforms/mac-linux/THIRD-PARTY-NOTICES.md) antes de redistribuir componentes.
 
-## Mais informações
+## Documentação
 
 - [Histórico de versões](CHANGELOG.md)
 - [Instalação e recuperação no Windows](docs/windows.md)
-- [Relatório de QA macOS/Linux](platforms/mac-linux/QA-ASTRA.md)
+- [QA do protótipo macOS/Linux](platforms/mac-linux/QA-ASTRA.md)
 
-## Licença
-
-O código do projeto está sob MIT. Whisper.cpp, modelo Whisper e FFmpeg mantêm suas próprias licenças.
+O código do projeto está sob MIT. Whisper.cpp, FFmpeg e os modelos mantêm suas próprias licenças.

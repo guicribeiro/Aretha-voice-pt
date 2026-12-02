@@ -5,7 +5,7 @@ $scriptPaths = @(
   (Join-Path $projectRoot 'global-voice.ps1'),
   (Join-Path $projectRoot 'start-voice.ps1'),
   (Join-Path $projectRoot 'install.ps1'),
-  (Join-Path $projectRoot 'voice-pt.ps1'),
+  (Join-Path $projectRoot 'aretha-voice-universal.ps1'),
   (Join-Path $PSScriptRoot 'Validate-Install.ps1')
 )
 
@@ -29,8 +29,12 @@ $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom
 if ($config.deliveryMode -ne 'preview') { throw 'Preview must be the example delivery mode.' }
 if ($config.device -ne 'auto') { throw 'The example must not bind to a personal microphone name.' }
 if ($config.keepRecordings) { throw 'Recordings must be disabled by default.' }
+if ($config.schemaVersion -ne 2 -or $config.language -ne 'pt' -or $config.alternateLanguage -ne 'en' -or $config.languageHotkey -ne 'alt+l') { throw 'The Universal profile must define its versioned PT/EN defaults.' }
+foreach ($term in @('GitHub', 'pull request', 'merge', 'main')) {
+  if ($config.vocabulary -notcontains $term) { throw ('The bilingual glossary is missing its default term: ' + $term) }
+}
 $manifest = Get-Content -LiteralPath (Join-Path $projectRoot 'dependencies.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.appVersion -ne '2.2.0-beta.2') { throw 'The dependency manifest must be the single source for the beta version.' }
+if ($manifest.appVersion -ne '2.3.0-beta.1') { throw 'The dependency manifest must be the single source for the beta version.' }
 
 $source = Get-Content -LiteralPath (Join-Path $projectRoot 'global-voice.ps1') -Raw -Encoding UTF8
 $stopBlock = ($source -split 'if \(\$Stop\) \{', 2)[1] -split 'exit 0', 2 | Select-Object -First 1
@@ -38,7 +42,13 @@ if ($stopBlock -match 'Get-CimInstance|Get-Process|Stop-Process|taskkill') {
   throw 'The stop command must not terminate processes by name.'
 }
 if ($source -notmatch 'OpenExisting\(\$script:stopEventName\)') {
-  throw 'The stop command must signal the Voice PT listener.'
+  throw 'The stop command must signal the Aretha Voice Universal listener.'
+}
+if ($source -notmatch '--form-string.+language=' -or $source -notmatch '--form-string.+prompt=') {
+  throw 'The server request must send each session language and prompt explicitly.'
+}
+if ($source -notmatch '\$script:sessionLanguage\s*=\s*\[string\]\$script:activeLanguage' -or $source -notmatch '\$script:sessionPrompt\s*=\s*Build-Prompt') {
+  throw 'Each recording must keep one language and one prompt for its whole session.'
 }
 if ($source -match 'error\.detail|ReadToEnd\(\)') {
   throw 'Raw stderr must not be written to diagnostic logs.'
@@ -60,7 +70,29 @@ $functionAst = [System.Management.Automation.Language.Parser]::ParseInput(
 if (-not $functionAst) { throw 'Get-WavSeconds was not found.' }
 Invoke-Expression $functionAst.Extent.Text
 
-$testDirectory = Join-Path ([IO.Path]::GetTempPath()) ('voice-pt-test-' + [guid]::NewGuid().ToString('N'))
+$languageFunctions = [System.Management.Automation.Language.Parser]::ParseInput(
+  $source,
+  [ref]$tokens,
+  [ref]$parseErrors
+).FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -in @('Normalize-Language', 'Build-Prompt', 'Get-KeySpec', 'ConvertTo-WindowsArgument')
+}, $true)
+foreach ($functionAst in $languageFunctions) { Invoke-Expression $functionAst.Extent.Text }
+if ((Normalize-Language 'pt_BR') -ne 'pt' -or (Normalize-Language 'en-US') -ne 'en' -or (Normalize-Language 'fr') -ne $null) { throw 'Language normalization must accept PT/EN variants and reject unsupported languages.' }
+if ((Get-KeySpec 'alt+l').vk -ne [int][char]'L') { throw 'The language hotkey parser must recognize Alt+L.' }
+if (Get-KeySpec 'alt+alt+l') { throw 'Duplicate hotkey modifiers must be rejected.' }
+if (Get-KeySpec 'alt+l+x') { throw 'Ambiguous hotkeys with multiple keys must be rejected.' }
+$script:cfg = @{ vocabulary = @('GitHub', 'pull request', 'C#', 'drop"quote', 'line' + [char]13 + 'break') }
+$englishPrompt = Build-Prompt 'en'
+$portuguesePrompt = Build-Prompt 'pt'
+if ($englishPrompt -notmatch '^English\.' -or $englishPrompt -notmatch ' Terms:' -or $englishPrompt -match 'Termos:' -or $portuguesePrompt -notmatch '^Portugues do Brasil\.' -or $portuguesePrompt -notmatch ' Termos:') { throw 'The speech prompt must follow the selected language.' }
+if ($englishPrompt.Length -gt 220 -or $portuguesePrompt.Length -gt 220 -or $englishPrompt.Contains([char]34) -or $englishPrompt.Contains([char]13)) { throw 'The speech prompt must be bounded and safe for native process arguments.' }
+if ((ConvertTo-WindowsArgument 'C:\Audio and Files\voice.wav') -ne '"C:\Audio and Files\voice.wav"') { throw 'Windows process argument quoting must preserve spaces.' }
+if ((ConvertTo-WindowsArgument ('C:\folder with space\' )) -ne '"C:\folder with space\\"') { throw 'Windows process argument quoting must preserve a trailing backslash.' }
+
+$testDirectory = Join-Path ([IO.Path]::GetTempPath()) ('aretha-voice-universal-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testDirectory | Out-Null
 try {
   $wavPath = Join-Path $testDirectory 'wav-with-extra-chunk.wav'
@@ -153,20 +185,30 @@ if ($previewAst.Extent.Text -notmatch '\$script:stopSignal\.WaitOne\(0\)' -or $p
 
 $installer = Get-Content -LiteralPath (Join-Path $projectRoot 'install.ps1') -Raw -Encoding UTF8
 if ($installer -match '\$version\s*=\s*''2\.2\.0-beta\.1''') { throw 'The installer must not contain a separate hard-coded app version.' }
-foreach ($expected in @('last-good.json', 'Stop-VersionListener', 'Test-WhisperModel', 'File]::Replace', '-UseDefaultProfile', 'Voice PT.lnk belongs to another target')) {
+foreach ($expected in @('last-good.json', 'Stop-VersionListener', 'Test-WhisperModel', 'File]::Replace', '-UseDefaultProfile', 'Aretha Voice Universal.lnk belongs to another target')) {
   if ($installer -notmatch [regex]::Escape($expected)) { throw ('Installer is missing a safety check: ' + $expected) }
 }
 $installerAst = [System.Management.Automation.Language.Parser]::ParseInput($installer, [ref]$tokens, [ref]$parseErrors)
 $integrityFunctions = $installerAst.FindAll({
   param($node)
   $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles', 'Save-JsonAtomic')
+    $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles', 'Save-JsonAtomic', 'Normalize-LanguagePreference', 'Get-HotkeyIdentity', 'Normalize-HotkeyPreference', 'Merge-Vocabulary', 'Get-LegacyListenerInstanceId', 'Test-LegacyListenerRunning')
 }, $true)
 foreach ($functionAst in $integrityFunctions) { Invoke-Expression $functionAst.Extent.Text }
+if ((Normalize-LanguagePreference 'pt-BR' 'pt') -ne 'pt' -or (Normalize-LanguagePreference 'en_GB' 'pt') -ne 'en') { throw 'Installer migration must normalize language-region codes.' }
+if ((Normalize-HotkeyPreference 'ctrl+alt+l' 'alt+l' 'alt+a' 'alt+x') -ne 'alt+ctrl+l') { throw 'Installer migration must canonicalize supported hotkeys.' }
+if ((Normalize-HotkeyPreference 'alt+a' 'alt+l' 'alt+a' 'alt+x') -ne 'alt+l') { throw 'Installer migration must replace a language hotkey that conflicts with recording.' }
+$mergedVocabulary = Merge-Vocabulary @('GitHub', 'pull request') @('GitHub', 'Renata')
+if ($mergedVocabulary.Count -ne 3 -or $mergedVocabulary -notcontains 'Renata') { throw 'Installer migration must retain unique default and personal glossary entries.' }
+$legacyInstancePath = Join-Path $env:TEMP ('aretha-voice-universal-legacy-' + [guid]::NewGuid().ToString('N'))
+if ((Get-LegacyListenerInstanceId $legacyInstancePath) -notmatch '^[A-F0-9]{16}$') { throw 'Legacy listener path identifiers must remain deterministic.' }
+foreach ($expected in @('StartupFolder', 'LegacyInstallRoot', "`$legacyStartupPath + '.migrated'", "Join-Path `$LegacyRoot 'global-voice.ps1'", 'Local\VoicePTListener', 'Get-CimInstance Win32_Process', 'Multiple or unrecognized legacy listeners are present', 'Stop-LegacyListener ([string]$legacyActive.versionPath)', 'if ($listenerWasRunning -or $legacyListenerWasRunning)')) {
+  if ($installer -notmatch [regex]::Escape($expected)) { throw ('Installer is missing reversible legacy startup/listener migration: ' + $expected) }
+}
 function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 $version = [string]$manifest.appVersion
 $packageRoot = $projectRoot
-$integrityRoot = Join-Path $env:TEMP ('voice-pt-integrity-' + [guid]::NewGuid().ToString('N'))
+$integrityRoot = Join-Path $env:TEMP ('aretha-voice-universal-integrity-' + [guid]::NewGuid().ToString('N'))
 try {
   foreach ($relative in @('global-voice.ps1', 'start-voice.ps1', 'whisper\Release\whisper-cli.exe', 'ffmpeg\node_modules\ffmpeg-static\ffmpeg.exe')) {
     $destination = Join-Path $integrityRoot $relative

@@ -1,4 +1,4 @@
-# QA local da Aretha Voice PT em 1º de dezembro de 2026
+# QA local da Aretha Voice Universal em 1º de dezembro de 2026
 
 **Parecer.** O protótipo pode seguir para testes em máquinas reais. O fluxo principal tinha um bloqueio na exportação da transcrição. A versão corrigida passou por 23 regressões em Node e três cenários do instalador em Bash. O próximo marco de aceitação é gravar e entregar uma frase em cada desktop de destino.
 

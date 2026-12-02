@@ -4,14 +4,18 @@ param(
   [switch]$StartWithWindows,
   [switch]$MigrateLegacy,
   [switch]$UseDefaultProfile,
-  [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'Voice-PT'),
-  [string]$LegacyRoot = (Join-Path $env:USERPROFILE (Join-Path '.local' (Join-Path 'share' 'voice-opencode')))
+  [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'Aretha Voice Universal'),
+  [string]$LegacyRoot = (Join-Path $env:USERPROFILE (Join-Path '.local' (Join-Path 'share' 'voice-opencode'))),
+  [string]$LegacyInstallRoot = (Join-Path $env:LOCALAPPDATA 'Voice-PT'),
+  [string]$StartupFolder = [Environment]::GetFolderPath('Startup')
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $LegacyRoot = [IO.Path]::GetFullPath($LegacyRoot)
+$LegacyInstallRoot = [IO.Path]::GetFullPath($LegacyInstallRoot)
+$StartupFolder = [IO.Path]::GetFullPath($StartupFolder)
 $packageRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $manifest = Get-Content -LiteralPath (Join-Path $packageRoot 'dependencies.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ([string]$manifest.appVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw 'dependencies.json has an invalid appVersion.' }
@@ -20,10 +24,12 @@ $version = [string]$manifest.appVersion
 $dataRoot = Join-Path $InstallRoot 'data'
 $versionsRoot = Join-Path $InstallRoot 'versions'
 $versionRoot = Join-Path $versionsRoot $version
-$launcherPath = Join-Path $InstallRoot 'voice-pt.ps1'
+$launcherPath = Join-Path $InstallRoot 'aretha-voice-universal.ps1'
 $activePath = Join-Path $InstallRoot 'active.json'
 $lastGoodPath = Join-Path $InstallRoot 'last-good.json'
-$startupPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Voice PT.lnk'
+$startupPath = Join-Path $StartupFolder 'Aretha Voice Universal.lnk'
+$legacyStartupPath = Join-Path $StartupFolder 'Voice PT.lnk'
+$legacyLauncherPaths = @((Join-Path $LegacyRoot 'global-voice.ps1'), (Join-Path $LegacyInstallRoot 'voice-pt.ps1'))
 $startupRequested = $StartWithWindows -or ($MigrateLegacy -and (Test-Path -LiteralPath $startupPath))
 $lock = $null
 $lockHeld = $false
@@ -35,6 +41,11 @@ $stagingRoot = $null
 $versionBackupPath = $null
 $versionWasMoved = $false
 $listenerWasRunning = $false
+$legacyStartupRequested = $false
+$legacyStartupBackupPath = $null
+$startupCreated = $false
+$legacyActive = $null
+$legacyListenerWasRunning = $false
 
 function Get-Sha256([string]$Path) {
   (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -86,7 +97,7 @@ function Get-ListenerInstanceId([string]$VersionPath) {
 function Test-ListenerRunning([string]$VersionPath) {
   $handle = $null
   try {
-    $handle = [System.Threading.Mutex]::OpenExisting('Local\VoicePTListener_' + (Get-ListenerInstanceId $VersionPath))
+  $handle = [System.Threading.Mutex]::OpenExisting('Local\ArethaVoiceUniversalListener_' + (Get-ListenerInstanceId $VersionPath))
     try {
       if ($handle.WaitOne(0)) { $handle.ReleaseMutex(); return $false }
       return $true
@@ -98,33 +109,106 @@ function Test-ListenerRunning([string]$VersionPath) {
   finally { if ($handle) { $handle.Dispose() } }
 }
 
+function Get-LegacyListenerInstanceId([string]$VersionPath) {
+  $hash = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($VersionPath).ToLowerInvariant())
+    return (([BitConverter]::ToString($hash.ComputeHash($bytes)) -replace '-', '').Substring(0, 16))
+  } finally { $hash.Dispose() }
+}
+
+function Test-LegacyListenerRunning([string]$VersionPath) {
+  $names = @('Local\VoicePTListener', ('Local\VoicePTListener_' + (Get-LegacyListenerInstanceId $VersionPath)))
+  foreach ($name in $names) {
+    $handle = $null
+    try {
+      $handle = [System.Threading.Mutex]::OpenExisting($name)
+      try {
+        if ($handle.WaitOne(0)) { $handle.ReleaseMutex(); continue }
+        return $true
+      } catch [System.Threading.AbandonedMutexException] {
+        try { $handle.ReleaseMutex() } catch {}
+      }
+    } catch [System.Threading.WaitHandleCannotBeOpenedException] {
+      continue
+    } finally {
+      if ($handle) { $handle.Dispose() }
+    }
+  }
+  return $false
+}
+
+function Stop-LegacyListener([string]$VersionPath) {
+  if (-not (Test-LegacyListenerRunning $VersionPath)) { return }
+  $stopScript = Join-Path $VersionPath 'global-voice.ps1'
+  if (-not (Test-Path -LiteralPath $stopScript -PathType Leaf)) { throw 'The legacy listener cannot be stopped because its script is missing.' }
+  $allListeners = @(Get-CimInstance Win32_Process -Filter "name='powershell.exe'" -ErrorAction Stop | Where-Object {
+    $_.CommandLine -and $_.CommandLine -match '(?i)global-voice\.ps1' -and $_.CommandLine -notmatch '(?i)\-Stop|\-Command'
+  })
+  $targetListeners = @($allListeners | Where-Object { $_.CommandLine.IndexOf($stopScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+  if ($targetListeners.Count -ne 1 -or $allListeners.Count -ne 1) {
+    throw 'Multiple or unrecognized legacy listeners are present. They were left running to avoid stopping another process.'
+  }
+  $expectedServer = [IO.Path]::GetFullPath((Join-Path $VersionPath 'whisper\Release\whisper-server.exe'))
+  $otherServers = @(Get-CimInstance Win32_Process -Filter "name='whisper-server.exe'" -ErrorAction SilentlyContinue | Where-Object {
+    $serverPath = [string]$_.ExecutablePath
+    if (-not $serverPath) { $serverPath = [string]$_.CommandLine }
+    -not $serverPath -or $serverPath.IndexOf($expectedServer, [StringComparison]::OrdinalIgnoreCase) -lt 0
+  })
+  if ($otherServers.Count -gt 0) { throw 'An unrelated Whisper server is running. The legacy listener was not stopped.' }
+  $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  & $powershell -NoProfile -File $stopScript -Stop | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'The legacy Voice PT listener did not accept the stop request.' }
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline) {
+    if (-not (Test-LegacyListenerRunning $VersionPath)) { return }
+    Start-Sleep -Milliseconds 200
+  }
+  if (Test-LegacyListenerRunning $VersionPath) { throw 'The legacy Voice PT listener did not stop within 10 seconds.' }
+}
+
+function Start-LegacyListener($Target) {
+  $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $startScript = Join-Path $Target.versionPath 'start-voice.ps1'
+  if (-not (Test-Path -LiteralPath $startScript -PathType Leaf)) { throw 'The previous Voice PT listener startup script is missing.' }
+  $oldDataDirectory = $env:VOICE_PT_DATA_DIR
+  try {
+    $env:VOICE_PT_DATA_DIR = $Target.dataPath
+    & $powershell -NoProfile -File $startScript
+    if ($LASTEXITCODE -ne 0) { throw ('The previous Voice PT listener failed to restart with exit code ' + $LASTEXITCODE) }
+    if (-not (Test-LegacyListenerRunning $Target.versionPath)) { throw 'The previous Voice PT listener did not remain active.' }
+  } finally {
+    $env:VOICE_PT_DATA_DIR = $oldDataDirectory
+  }
+}
+
 function Stop-VersionListener([string]$VersionPath) {
   if (-not (Test-ListenerRunning $VersionPath)) { return }
   $stopScript = Join-Path $VersionPath 'global-voice.ps1'
   if (-not (Test-Path -LiteralPath $stopScript -PathType Leaf)) { throw 'The active listener cannot be stopped because its script is missing.' }
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   & $powershell -NoProfile -File $stopScript -Stop | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'The active Voice PT listener did not accept the stop request.' }
+  if ($LASTEXITCODE -ne 0) { throw 'The active Aretha Voice Universal listener did not accept the stop request.' }
   $deadline = (Get-Date).AddSeconds(10)
   while ((Get-Date) -lt $deadline) {
     if (-not (Test-ListenerRunning $VersionPath)) { return }
     Start-Sleep -Milliseconds 200
   }
-  if (Test-ListenerRunning $VersionPath) { throw 'The Voice PT listener did not stop within 10 seconds.' }
+  if (Test-ListenerRunning $VersionPath) { throw 'The Aretha Voice Universal listener did not stop within 10 seconds.' }
 }
 
 function Start-VersionListener($Target) {
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $startScript = Join-Path $Target.versionPath 'start-voice.ps1'
   if (-not (Test-Path -LiteralPath $startScript -PathType Leaf)) { throw 'The new listener startup script is missing.' }
-  $oldDataDirectory = $env:VOICE_PT_DATA_DIR
+  $oldDataDirectory = $env:ARETHA_VOICE_UNIVERSAL_DATA_DIR
   try {
-    $env:VOICE_PT_DATA_DIR = $Target.dataPath
+    $env:ARETHA_VOICE_UNIVERSAL_DATA_DIR = $Target.dataPath
     & $powershell -NoProfile -File $startScript
     if ($LASTEXITCODE -ne 0) { throw ('The new listener failed to start with exit code ' + $LASTEXITCODE) }
     if (-not (Test-ListenerRunning $Target.versionPath)) { throw 'The new listener did not remain active.' }
   } finally {
-    $env:VOICE_PT_DATA_DIR = $oldDataDirectory
+    $env:ARETHA_VOICE_UNIVERSAL_DATA_DIR = $oldDataDirectory
   }
 }
 
@@ -163,7 +247,7 @@ function Test-InstallFiles([string]$Root) {
 }
 
 function Test-WhisperModel([string]$WhisperExe, [string]$FfmpegExe, [string]$ModelPath) {
-  $testRoot = Join-Path $env:TEMP ('voice-pt-install-check-' + [guid]::NewGuid().ToString('N'))
+  $testRoot = Join-Path $env:TEMP ('aretha-voice-universal-install-check-' + [guid]::NewGuid().ToString('N'))
   $sample = Join-Path $testRoot 'silence.wav'
   $whisperStdout = Join-Path $testRoot 'whisper.stdout'
   $whisperStderr = Join-Path $testRoot 'whisper.stderr'
@@ -209,22 +293,96 @@ function Copy-VerifiedFile([string]$Source, [string]$Destination) {
   return $true
 }
 
+function Normalize-LanguagePreference([string]$Value, [string]$Default) {
+  $normalized = ([string]$Value).Trim().ToLowerInvariant().Replace('_', '-')
+  switch ($normalized) {
+    'pt' { return 'pt' }
+    'pt-br' { return 'pt' }
+    'en' { return 'en' }
+    'en-us' { return 'en' }
+    'en-gb' { return 'en' }
+    default { return $Default }
+  }
+}
+
+function Get-HotkeyIdentity([string]$Spec) {
+  $parts = @(([string]$Spec).ToLowerInvariant().Split('+') | ForEach-Object { $_.Trim() })
+  if ($parts.Count -lt 2 -or @($parts | Where-Object { -not $_ }).Count -gt 0) { return $null }
+  $modifiers = @($parts | Where-Object { $_ -in @('alt', 'ctrl', 'shift') })
+  if ($modifiers.Count -eq 0 -or $modifiers.Count -ne (@($modifiers | Select-Object -Unique)).Count) { return $null }
+  $keys = @($parts | Where-Object { $_ -notin @('alt', 'ctrl', 'shift') })
+  if ($keys.Count -ne 1 -or $keys[0] -notmatch '^(?:[a-z0-9]|f(?:[1-9]|1[0-2])|space)$') { return $null }
+  $modifierOrder = @('alt', 'ctrl', 'shift')
+  $orderedModifiers = @($modifierOrder | Where-Object { $modifiers -contains $_ })
+  return (($orderedModifiers + [string]$keys[0]) -join '+')
+}
+
+function Normalize-HotkeyPreference([string]$Value, [string]$Default, [string]$Record, [string]$Cancel) {
+  $candidate = Get-HotkeyIdentity $Value
+  if (-not $candidate) { return $Default }
+  if ($candidate -eq (Get-HotkeyIdentity $Record) -or $candidate -eq (Get-HotkeyIdentity $Cancel)) { return $Default }
+  return $candidate
+}
+
+function Merge-Vocabulary($Defaults, $Legacy) {
+  $result = New-Object System.Collections.Generic.List[string]
+  $seen = @{}
+  foreach ($item in @($Defaults) + @($Legacy)) {
+    $term = ([string]$item).Trim()
+    if (-not $term -or $seen.ContainsKey($term)) { continue }
+    $seen[$term] = $true
+    $result.Add($term)
+  }
+  return ,@($result.ToArray())
+}
+
 try {
-  if ([Environment]::Is64BitOperatingSystem -eq $false) { throw 'Voice PT requires Windows x64.' }
+  if ([Environment]::Is64BitOperatingSystem -eq $false) { throw 'Aretha Voice Universal requires Windows x64.' }
   if ($MigrateLegacy) {
     $legacyConfigPath = Join-Path $LegacyRoot 'config.json'
     if (-not (Test-Path -LiteralPath $legacyConfigPath -PathType Leaf)) { throw 'Legacy config.json was not found. No migration was performed.' }
     $legacyConfig = Get-Content -LiteralPath $legacyConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (Test-Path -LiteralPath $legacyStartupPath -PathType Leaf) {
+      $shell = New-Object -ComObject WScript.Shell
+      $legacyShortcut = $shell.CreateShortcut($legacyStartupPath)
+      $legacyShortcutMatches = @($legacyLauncherPaths | Where-Object {
+        $legacyShortcut.Arguments.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0
+      }).Count -gt 0
+      if ($legacyShortcutMatches) {
+        $legacyStartupRequested = $true
+        $startupRequested = $true
+      } else {
+        Write-Warning 'Voice PT.lnk does not point to the expected legacy launcher. It was left unchanged.'
+      }
+    }
+    $legacyActivePath = Join-Path $LegacyInstallRoot 'active.json'
+    if (Test-Path -LiteralPath $legacyActivePath -PathType Leaf) {
+      $legacyActive = Get-Content -LiteralPath $legacyActivePath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($legacyActive.versionPath) {
+        $legacyVersionsPrefix = [IO.Path]::GetFullPath((Join-Path $LegacyInstallRoot 'versions')).TrimEnd('\') + '\'
+        $legacyVersionPath = [IO.Path]::GetFullPath([string]$legacyActive.versionPath)
+        if ($legacyVersionPath.StartsWith($legacyVersionsPrefix, [StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath (Join-Path $legacyVersionPath 'global-voice.ps1') -PathType Leaf)) {
+          $legacyActive.versionPath = $legacyVersionPath
+          $legacyListenerWasRunning = Test-LegacyListenerRunning $legacyVersionPath
+        } else {
+          Write-Warning 'The legacy active version points outside its managed versions folder. It will not be stopped automatically.'
+          $legacyActive = $null
+        }
+      }
+    } elseif ((Test-Path -LiteralPath (Join-Path $LegacyRoot 'global-voice.ps1') -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $LegacyRoot 'start-voice.ps1') -PathType Leaf)) {
+      $legacyActive = @{ versionPath = $LegacyRoot; dataPath = $LegacyRoot }
+      $legacyListenerWasRunning = Test-LegacyListenerRunning $LegacyRoot
+    }
   }
   if ($startupRequested -and (Test-Path -LiteralPath $startupPath)) {
     $shell = New-Object -ComObject WScript.Shell
     $existingShortcut = $shell.CreateShortcut($startupPath)
     $ownedByCurrent = $existingShortcut.Arguments.IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0
     $ownedByLegacy = $MigrateLegacy -and $existingShortcut.Arguments.IndexOf($LegacyRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0
-    if (-not $ownedByCurrent -and -not $ownedByLegacy) { throw 'Voice PT.lnk belongs to another target. The shortcut was not changed.' }
+    if (-not $ownedByCurrent -and -not $ownedByLegacy) { throw 'Aretha Voice Universal.lnk belongs to another target. The shortcut was not changed.' }
   }
-  $lock = New-Object System.Threading.Mutex($false, 'Local\VoicePTInstall')
-  if (-not $lock.WaitOne(0)) { throw 'Another Voice PT installation is already running.' }
+  $lock = New-Object System.Threading.Mutex($false, 'Local\ArethaVoiceUniversalInstall')
+  if (-not $lock.WaitOne(0)) { throw 'Another Aretha Voice Universal installation is already running.' }
   $lockHeld = $true
   if (Test-Path -LiteralPath $activePath -PathType Leaf) {
     $currentActive = Get-Content -LiteralPath $activePath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -301,9 +459,16 @@ try {
   if ($MigrateLegacy) {
     $newConfig = Get-Content -LiteralPath (Join-Path $packageRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $UseDefaultProfile) {
-      foreach ($key in @('device', 'language', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'vocabulary', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
+        foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'vocabulary', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
         if ($null -ne $legacyConfig.$key) { $newConfig | Add-Member -NotePropertyName $key -NotePropertyValue $legacyConfig.$key -Force }
       }
+        $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'
+        $newConfig.alternateLanguage = Normalize-LanguagePreference ([string]$newConfig.alternateLanguage) 'en'
+        if ($newConfig.alternateLanguage -eq $newConfig.language) {
+          $newConfig.alternateLanguage = if ($newConfig.language -eq 'pt') { 'en' } else { 'pt' }
+        }
+        $newConfig.languageHotkey = Normalize-HotkeyPreference ([string]$newConfig.languageHotkey) 'alt+l' ([string]$newConfig.recordHotkey) ([string]$newConfig.cancelHotkey)
+        $newConfig.vocabulary = Merge-Vocabulary $newConfig.vocabulary $legacyConfig.vocabulary
       if ([string]$newConfig.model -eq 'small-q5_1') {
         $smallModelTarget = Join-Path $dataRoot 'ggml-small-q5_1.bin'
         if (-not (Test-Path -LiteralPath $smallModelTarget)) {
@@ -322,9 +487,16 @@ try {
       $newConfig.model = 'base'
       $newConfig.engine = 'cli'
       $newConfig.vad = $false
-      foreach ($key in @('device', 'language', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'vocabulary', 'silenceGate', 'audioFilter')) {
+      foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'vocabulary', 'silenceGate', 'audioFilter')) {
         if ($null -ne $legacyConfig.$key) { $newConfig | Add-Member -NotePropertyName $key -NotePropertyValue $legacyConfig.$key -Force }
       }
+      $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'
+      $newConfig.alternateLanguage = Normalize-LanguagePreference ([string]$newConfig.alternateLanguage) 'en'
+      if ($newConfig.alternateLanguage -eq $newConfig.language) {
+        $newConfig.alternateLanguage = if ($newConfig.language -eq 'pt') { 'en' } else { 'pt' }
+      }
+      $newConfig.languageHotkey = Normalize-HotkeyPreference ([string]$newConfig.languageHotkey) 'alt+l' ([string]$newConfig.recordHotkey) ([string]$newConfig.cancelHotkey)
+      $newConfig.vocabulary = Merge-Vocabulary $newConfig.vocabulary $legacyConfig.vocabulary
       Write-Warning 'Explicit default profile selected: Base/CLI/VAD-off.'
     }
     $newConfig.deliveryMode = 'preview'
@@ -359,12 +531,20 @@ try {
   if ($currentActive -and (Test-Path -LiteralPath (Join-Path $currentActive.versionPath 'global-voice.ps1') -PathType Leaf) -and ([IO.Path]::GetFullPath($currentActive.versionPath) -ne [IO.Path]::GetFullPath($versionRoot))) {
     Save-JsonAtomic $lastGoodPath $currentActive
   }
-  Copy-Item -LiteralPath (Join-Path $packageRoot 'voice-pt.ps1') -Destination ($launcherPath + '.new') -Force
+  Copy-Item -LiteralPath (Join-Path $packageRoot 'aretha-voice-universal.ps1') -Destination ($launcherPath + '.new') -Force
   Move-Item -LiteralPath ($launcherPath + '.new') -Destination $launcherPath -Force
   Save-JsonAtomic $activePath $active
   $activeChanged = $true
 
   if ($startupRequested) {
+    if ($legacyStartupRequested) {
+      $legacyStartupBackupPath = $legacyStartupPath + '.migrated'
+      if (Test-Path -LiteralPath $legacyStartupBackupPath) {
+        $legacyStartupBackupPath = $legacyStartupPath + '.migrated-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+      }
+      Move-Item -LiteralPath $legacyStartupPath -Destination $legacyStartupBackupPath
+    }
+    $startupExisted = Test-Path -LiteralPath $startupPath
     $temporaryShortcut = $startupPath + '.new.lnk'
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($temporaryShortcut)
@@ -373,15 +553,21 @@ try {
     $shortcut.WorkingDirectory = $InstallRoot
     $shortcut.Save()
     Move-Item -LiteralPath $temporaryShortcut -Destination $startupPath -Force
+    if (-not $startupExisted) { $startupCreated = $true }
   }
-  if ($listenerWasRunning) {
+  if ($legacyListenerWasRunning) { Stop-LegacyListener ([string]$legacyActive.versionPath) }
+  if ($listenerWasRunning -or $legacyListenerWasRunning) {
     Start-VersionListener $active
   }
-  Write-Output ('Voice PT installed. Version: ' + $version)
+  Write-Output ('Aretha Voice Universal installed. Version: ' + $version)
   Write-Output ('Verify: & "' + $launcherPath + '" doctor')
   Write-Output ('Start: & "' + $launcherPath + '" start')
 } catch {
-  if ($listenerWasRunning -and (Test-ListenerRunning $versionRoot)) { try { Stop-VersionListener $versionRoot } catch {} }
+  if ($startupCreated -and (Test-Path -LiteralPath $startupPath)) { Remove-Item -LiteralPath $startupPath -Force -ErrorAction SilentlyContinue }
+  if ($legacyStartupBackupPath -and (Test-Path -LiteralPath $legacyStartupBackupPath) -and -not (Test-Path -LiteralPath $legacyStartupPath)) {
+    Move-Item -LiteralPath $legacyStartupBackupPath -Destination $legacyStartupPath -Force -ErrorAction SilentlyContinue
+  }
+  if (($listenerWasRunning -or $legacyListenerWasRunning) -and (Test-ListenerRunning $versionRoot)) { try { Stop-VersionListener $versionRoot } catch {} }
   if ($activeChanged) {
     if ($currentActive) { Save-JsonAtomic $activePath $currentActive }
     else { Remove-Item -LiteralPath $activePath -Force -ErrorAction SilentlyContinue }
@@ -396,6 +582,9 @@ try {
   }
   if ($listenerWasRunning -and $currentActive -and (Test-Path -LiteralPath (Join-Path $currentActive.versionPath 'start-voice.ps1') -PathType Leaf)) {
     try { Start-VersionListener $currentActive } catch { Write-Warning ('The previous listener could not be restarted automatically: ' + $_.Exception.Message) }
+  }
+  if ($legacyListenerWasRunning -and $legacyActive -and (Test-Path -LiteralPath (Join-Path $legacyActive.versionPath 'start-voice.ps1') -PathType Leaf)) {
+    try { Start-LegacyListener $legacyActive } catch { Write-Warning ('The legacy listener could not be restarted automatically: ' + $_.Exception.Message) }
   }
   throw
 } finally {

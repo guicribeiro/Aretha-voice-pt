@@ -49,7 +49,7 @@ let openedAtLogin = false;
 
 function runtimeRoot() {
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'Aretha Voice PT', 'runtime');
+ return path.join(os.homedir(), 'Library', 'Application Support', 'Aretha Voice PT', 'runtime');
   }
   const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
   return path.join(dataHome, 'aretha-voice-pt', 'runtime');
@@ -191,7 +191,7 @@ async function setStartAtLogin(enabled) {
       const contents = [
         '[Desktop Entry]',
         'Type=Application',
-        'Name=Aretha Voice PT',
+        'Name=Aretha Voice Universal',
         'Comment=Ditado local em português',
         `Exec=${quoteDesktopArgument(launcher)} --hidden`,
         'Terminal=false',
@@ -214,7 +214,7 @@ function createMainWindow() {
     height: 420,
     minWidth: 460,
     minHeight: 360,
-    title: 'Aretha Voice PT',
+    title: 'Aretha Voice Universal',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -423,7 +423,7 @@ async function tryAutoPaste(text, run) {
   state = 'idle';
   updateStatus('Texto colado no aplicativo que estava ativo.');
   if (Notification.isSupported()) {
-    new Notification({ title: 'Aretha Voice PT', body: 'Transcrição inserida.' }).show();
+    new Notification({ title: 'Aretha Voice Universal', body: 'Transcrição inserida.' }).show();
   }
   await cleanActiveDirectory();
   return true;
@@ -492,7 +492,7 @@ function showPreview(text) {
     height: 430,
     minWidth: 420,
     minHeight: 340,
-    title: 'Revisar ditado - Aretha Voice PT',
+    title: 'Revisar ditado - Aretha Voice Universal',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -524,9 +524,9 @@ function showPreview(text) {
 function createApplicationMenu() {
   const { Menu } = require('electron');
   const template = [{
-    label: 'Aretha Voice PT',
+    label: 'Aretha Voice Universal',
     submenu: [
-      { label: 'Mostrar Aretha Voice PT', click: showMainWindow },
+      { label: 'Mostrar Aretha Voice Universal', click: showMainWindow },
       { type: 'separator' },
       { role: 'quit', label: 'Sair' }
     ]
@@ -598,7 +598,7 @@ async function startApp() {
     return;
   }
   if (process.platform === 'linux') app.setDesktopName(`${APP_ID}.desktop`);
-  if (process.platform === 'darwin') app.setName('Aretha Voice PT');
+  if (process.platform === 'darwin') app.setName('Aretha Voice Universal');
   await app.whenReady();
   if (process.platform === 'darwin') {
     openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true;
