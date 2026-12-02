@@ -28,7 +28,7 @@ Para migrar preferências e o atalho da instalação antiga, execute:
 
     .\install.ps1 -MigrateLegacy
 
-O instalador reconhece a instalação OpenCode em %USERPROFILE%\.local\share\voice-opencode, inclusive a estrutura antiga que inicia global-voice.ps1 diretamente e não possui active.json. Também reconhece a instalação anterior em %LOCALAPPDATA%\Voice-PT. A migração salva uma cópia das configurações e do atalho antigo, mantém a origem intacta e tenta transferir o listener somente quando consegue identificar com segurança o processo. Em caso de falha, tenta reativar a versão anterior.
+O instalador reconhece a instalação OpenCode em %USERPROFILE%\.local\share\voice-opencode, inclusive a estrutura antiga que inicia global-voice.ps1 diretamente e não possui active.json. Também reconhece a instalação anterior em %LOCALAPPDATA%\Voice-PT. A migração salva uma cópia das configurações e do atalho antigo, mantém a origem intacta e só tenta parar o listener quando confirma um único processo, o caminho esperado e o vínculo entre o servidor Whisper e esse listener. Em caso de falha, tenta reativar a versão anterior.
 
 Para conferir a instalação:
 

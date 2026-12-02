@@ -17,7 +17,7 @@ A origem padrão permanece em %USERPROFILE%\.local\share\voice-opencode. O insta
 
 A migração importa idioma, atalho de troca, microfone, glossário e demais preferências reconhecidas. Regionalizações como pt-BR, pt_BR e en-US são convertidas aos modos suportados. A configuração de destino recebe uma cópia de segurança antes de ser atualizada. O glossário antigo é combinado aos termos técnicos padrão sem remover os termos pessoais válidos.
 
-O instalador só tenta parar a sessão antiga quando identifica um único listener no caminho esperado e verifica que o processo Whisper pertence à instalação antiga. Se detectar outro processo ou mais de um listener, cancela a troca para não encerrar um aplicativo alheio. A pasta de origem não é apagada e continua disponível para retorno.
+O instalador só tenta parar a sessão antiga quando identifica um único listener no caminho esperado e confirma o caminho e o processo pai do servidor Whisper. Se detectar outro processo ou mais de um listener, cancela a troca para não encerrar um aplicativo alheio. A pasta de origem não é apagada e continua disponível para retorno.
 
 ## Atalhos e idioma
 

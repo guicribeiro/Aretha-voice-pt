@@ -51,6 +51,25 @@ function Get-Sha256([string]$Path) {
   (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+if (-not ('ArethaPathTools' -as [type])) {
+  Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ArethaPathTools {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint bufferLength);
+}
+'@
+}
+
+function Get-CanonicalPath([string]$Path) {
+  $fullPath = [IO.Path]::GetFullPath($Path)
+  $buffer = New-Object Text.StringBuilder 32768
+  $length = [ArethaPathTools]::GetLongPathName($fullPath, $buffer, [uint32]$buffer.Capacity)
+  if ($length -gt 0 -and $length -lt $buffer.Capacity) { $fullPath = [IO.Path]::GetFullPath($buffer.ToString()) }
+  return $fullPath.TrimEnd('\')
+}
+
 function Get-VerifiedDownload($Artifact, [string]$Destination) {
   if (Test-Path -LiteralPath $Destination -PathType Leaf) {
     if ((Get-Sha256 $Destination) -eq $Artifact.sha256.ToLowerInvariant()) { return }
@@ -150,12 +169,14 @@ function Stop-LegacyListener([string]$VersionPath) {
     throw 'Multiple or unrecognized legacy listeners are present. They were left running to avoid stopping another process.'
   }
   $expectedServer = [IO.Path]::GetFullPath((Join-Path $VersionPath 'whisper\Release\whisper-server.exe'))
+  $legacyListenerProcessId = [uint32]$targetListeners[0].ProcessId
   $otherServers = @(Get-CimInstance Win32_Process -Filter "name='whisper-server.exe'" -ErrorAction SilentlyContinue | Where-Object {
     $serverPath = [string]$_.ExecutablePath
     if (-not $serverPath) { $serverPath = [string]$_.CommandLine }
-    -not $serverPath -or $serverPath.IndexOf($expectedServer, [StringComparison]::OrdinalIgnoreCase) -lt 0
+    $belongsToListener = [uint32]$_.ParentProcessId -eq $legacyListenerProcessId
+    -not $serverPath -or $serverPath.IndexOf($expectedServer, [StringComparison]::OrdinalIgnoreCase) -lt 0 -or -not $belongsToListener
   })
-  if ($otherServers.Count -gt 0) { throw 'An unrelated Whisper server is running. The legacy listener was not stopped.' }
+  if ($otherServers.Count -gt 0) { throw 'A Whisper server is not owned by the identified legacy listener. The legacy listener was not stopped.' }
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   & $powershell -NoProfile -File $stopScript -Stop | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'The legacy Voice PT listener did not accept the stop request.' }
@@ -345,9 +366,15 @@ try {
     if (Test-Path -LiteralPath $legacyStartupPath -PathType Leaf) {
       $shell = New-Object -ComObject WScript.Shell
       $legacyShortcut = $shell.CreateShortcut($legacyStartupPath)
-      $legacyShortcutMatches = @($legacyLauncherPaths | Where-Object {
-        $legacyShortcut.Arguments.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0
-      }).Count -gt 0
+      $shortcutScriptMatch = [regex]::Match([string]$legacyShortcut.Arguments, '(?i)(?:^|\s)-File\s+(?:"(?<script>[^"]+)"|(?<script>\S+))')
+      $legacyShortcutMatches = $false
+      if ($shortcutScriptMatch.Success -and ([IO.Path]::GetFileName([string]$legacyShortcut.TargetPath) -match '^(?i:powershell|pwsh)\.exe$')) {
+        $shortcutScriptPath = Get-CanonicalPath $shortcutScriptMatch.Groups['script'].Value
+        $legacyShortcutMatches = @($legacyLauncherPaths | Where-Object {
+          (Test-Path -LiteralPath $_ -PathType Leaf) -and
+            [String]::Equals((Get-CanonicalPath $_), $shortcutScriptPath, [StringComparison]::OrdinalIgnoreCase)
+        }).Count -gt 0
+      }
       if ($legacyShortcutMatches) {
         $legacyStartupRequested = $true
         $startupRequested = $true
@@ -459,7 +486,7 @@ try {
   if ($MigrateLegacy) {
     $newConfig = Get-Content -LiteralPath (Join-Path $packageRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $UseDefaultProfile) {
-        foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'vocabulary', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
+        foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
         if ($null -ne $legacyConfig.$key) { $newConfig | Add-Member -NotePropertyName $key -NotePropertyValue $legacyConfig.$key -Force }
       }
         $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'
@@ -487,7 +514,7 @@ try {
       $newConfig.model = 'base'
       $newConfig.engine = 'cli'
       $newConfig.vad = $false
-      foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'vocabulary', 'silenceGate', 'audioFilter')) {
+      foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'silenceGate', 'audioFilter')) {
         if ($null -ne $legacyConfig.$key) { $newConfig | Add-Member -NotePropertyName $key -NotePropertyValue $legacyConfig.$key -Force }
       }
       $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'

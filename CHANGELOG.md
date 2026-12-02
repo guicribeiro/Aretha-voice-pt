@@ -6,7 +6,7 @@
 - Mantém PT-BR como modo inicial e adiciona inglês via Alt+L; cada gravação conserva o idioma e o glossário escolhidos.
 - Envia idioma e glossário às rotas locais do Whisper.cpp, tanto pelo servidor como pelo executável CLI.
 - Versiona a configuração e migra preferências, glossário e atalhos reconhecidos.
-- Detecta a instalação OpenCode antiga que inicia global-voice.ps1 diretamente, sem active.json, e tenta transferir o listener com verificações de processo e recuperação.
+- Detecta a instalação OpenCode antiga que inicia global-voice.ps1 diretamente, sem active.json, e tenta transferir o listener com verificações de executável, processo pai e recuperação.
 - Separa dados, atalhos e mutex da nova instalação; preserva a pasta antiga e cria cópias reversíveis de configuração e atalho.
 - A validação automatizada de código passou. Instalação limpa, migração real, microfone físico e benchmark de fala ainda estão pendentes; esta prévia não é um lançamento estável.
 

@@ -185,7 +185,7 @@ if ($previewAst.Extent.Text -notmatch '\$script:stopSignal\.WaitOne\(0\)' -or $p
 
 $installer = Get-Content -LiteralPath (Join-Path $projectRoot 'install.ps1') -Raw -Encoding UTF8
 if ($installer -match '\$version\s*=\s*''2\.2\.0-beta\.1''') { throw 'The installer must not contain a separate hard-coded app version.' }
-foreach ($expected in @('last-good.json', 'Stop-VersionListener', 'Test-WhisperModel', 'File]::Replace', '-UseDefaultProfile', 'Aretha Voice Universal.lnk belongs to another target')) {
+foreach ($expected in @('last-good.json', 'Stop-VersionListener', 'Test-WhisperModel', 'File]::Replace', '-UseDefaultProfile', 'ParentProcessId', 'Aretha Voice Universal.lnk belongs to another target')) {
   if ($installer -notmatch [regex]::Escape($expected)) { throw ('Installer is missing a safety check: ' + $expected) }
 }
 $installerAst = [System.Management.Automation.Language.Parser]::ParseInput($installer, [ref]$tokens, [ref]$parseErrors)
