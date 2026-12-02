@@ -23,9 +23,9 @@ O instalador só tenta parar a sessão antiga quando identifica um único listen
 
 - Alt+A inicia e encerra a gravação.
 - Alt+X cancela a operação atual.
-- Alt+L alterna entre português brasileiro e inglês.
+- Alt+L percorre Auto, português brasileiro e inglês.
 
-Durante uma gravação, idioma e glossário ficam fixos para essa sessão. A próxima gravação usa a escolha mais recente. O modo automático ficará disponível depois de um benchmark com fala real.
+Durante uma gravação, modo e glossário ficam fixos para essa sessão. A próxima gravação usa a escolha mais recente. Auto começa como padrão para avaliação. Se preferir iniciar no modo manual salvo, defina `startInAuto` como `false` em `%LOCALAPPDATA%\Aretha Voice Universal\data\config.json`. Atualizações acrescentam termos padrão ao glossário e preservam suas entradas pessoais. A prévia beta ainda não completou o benchmark de 120 gravações nem a validação com microfone físico.
 
 ## Diagnóstico, rollback e remoção
 

@@ -1,7 +1,7 @@
 #requires -version 5.1
 <#
   Aretha Voice Universal - ditado local global para Windows.
-  Alt+A inicia/para. Alt+X cancela. Alt+L alterna PT/EN.
+  Alt+A inicia/para. Alt+X cancela. Alt+L alterna Auto/PT/EN.
   Todo o audio e a transcricao ficam na maquina (ffmpeg + whisper.cpp).
   Nada de audio ou texto transcrito vai para o log.
   Version is read from the adjacent install metadata.
@@ -94,6 +94,7 @@ $script:cfg = @{
   cancelHotkey     = 'alt+x'
   languageHotkey   = 'alt+l'
   alternateLanguage = 'en'
+  startInAuto       = $true
   engine           = 'server'
   serverPort       = 18090
   vad              = $true
@@ -201,9 +202,30 @@ function Normalize-Language([string]$language) {
   }
 }
 
+function Normalize-TranscriptionMode([string]$language) {
+  $normalized = ([string]$language).Trim().ToLowerInvariant().Replace('_', '-')
+  if ($normalized -eq 'auto') { return 'auto' }
+  return Normalize-Language $normalized
+}
+
+function Normalize-AutoPreference($value, [bool]$default = $true) {
+  if ($value -is [bool]) { return $value }
+  if ($null -eq $value) { return $default }
+  $parsed = $false
+  if ([bool]::TryParse([string]$value, [ref]$parsed)) { return $parsed }
+  return $default
+}
+
 function Get-LanguageLabel([string]$language) {
+  if ($language -eq 'auto') { return 'Auto (Português e English)' }
   if ($language -eq 'en') { return 'English' }
   return 'Português do Brasil'
+}
+
+function Get-NextTranscriptionMode([string]$current, [string]$primary, [string]$alternate) {
+  if ($current -eq 'auto') { return $primary }
+  if ($current -eq $primary) { return $alternate }
+  return 'auto'
 }
 
 $normalizedLanguage = Normalize-Language ([string]$script:cfg.language)
@@ -219,7 +241,8 @@ if (-not $normalizedAlternateLanguage -or $normalizedAlternateLanguage -eq $scri
 } else {
   $script:cfg.alternateLanguage = $normalizedAlternateLanguage
 }
-$script:activeLanguage = [string]$script:cfg.language
+$script:cfg.startInAuto = Normalize-AutoPreference $script:cfg.startInAuto $true
+$script:activeLanguage = if ($script:cfg.startInAuto) { 'auto' } else { [string]$script:cfg.language }
 $script:sessionLanguage = $script:activeLanguage
 $script:sessionPrompt = ''
 if ($script:cfg.engine -notin @('server', 'cli')) { $script:cfg.engine = 'server' }
@@ -273,12 +296,17 @@ function Build-Prompt([string]$language) {
     $seen[$value] = $true
     $terms += $value
   }
-  $prefix = if ($language -eq 'en') { 'English. Preserve spoken technical terms.' } else { 'Portugues do Brasil. Preserve termos tecnicos em ingles.' }
-  $termsLabel = if ($language -eq 'en') { ' Terms: ' } else { ' Termos: ' }
+  if ($language -eq 'auto') {
+    $prefix = 'Portuguese or English. Preserve spoken words. Do not translate.'
+    $termsLabel = ' Terms: '
+  } else {
+    $prefix = if ($language -eq 'en') { 'English. Preserve spoken technical terms.' } else { 'Portugues do Brasil. Preserve termos tecnicos em ingles.' }
+    $termsLabel = if ($language -eq 'en') { ' Terms: ' } else { ' Termos: ' }
+  }
   $prompt = $prefix
   foreach ($term in $terms) {
     $addition = if ($prompt -eq $prefix) { $termsLabel + $term } else { ', ' + $term }
-    if (($prompt.Length + $addition.Length + 1) -gt 220) { break }
+    if (($prompt.Length + $addition.Length + 1) -gt 220) { continue }
     $prompt += $addition
   }
   if ($prompt -ne $prefix) { $prompt += '.' }
@@ -312,11 +340,7 @@ function ConvertTo-WindowsArgument([string]$value) {
 }
 
 function Toggle-Language {
-  if ($script:activeLanguage -eq $script:cfg.language) {
-    $script:activeLanguage = [string]$script:cfg.alternateLanguage
-  } else {
-    $script:activeLanguage = [string]$script:cfg.language
-  }
+  $script:activeLanguage = Get-NextTranscriptionMode $script:activeLanguage ([string]$script:cfg.language) ([string]$script:cfg.alternateLanguage)
   $script:prompt = Build-Prompt $script:activeLanguage
   Write-Log ('language.change active=' + $script:activeLanguage)
   $languageNotification = if ($script:activeLanguage -eq 'en') { 'Language: ' } else { 'Idioma: ' }
@@ -1102,6 +1126,7 @@ if ($Status) {
   Write-Output ('engine=' + $script:cfg.engine)
   Write-Output ('language=' + $script:activeLanguage)
   Write-Output ('alternateLanguage=' + $script:cfg.alternateLanguage)
+  Write-Output ('startInAuto=' + $script:cfg.startInAuto)
   Write-Output ('languageHotkey=' + $script:cfg.languageHotkey)
   Write-Output ('device_configured=' + $script:cfg.device)
   $availableDevices = @(Get-AudioDevices)
@@ -1138,7 +1163,7 @@ if ($TranscribeFile) {
   Write-Output ('audio_seconds=' + $seconds)
   if ($script:cfg.silenceGate -and -not (Test-HasSpeech $TranscribeFile)) { Write-Output 'speech=false'; exit 0 }
   $outBase = Join-Path $env:TEMP ('voice-test-' + [guid]::NewGuid().ToString('N'))
-  $diagnosticLanguage = if ($Language) { Normalize-Language $Language } else { $script:activeLanguage }
+  $diagnosticLanguage = if ($Language) { Normalize-TranscriptionMode $Language } else { $script:activeLanguage }
   if (-not $diagnosticLanguage) { Write-Output 'language=unsupported'; exit 2 }
   $diagnosticPrompt = Build-Prompt $diagnosticLanguage
   $whisperArgs = @('-m', $script:modelPath, '-f', $TranscribeFile, '-l', $diagnosticLanguage, '-t', $script:threads, '-nt', '-np', '-otxt', '-of', $outBase)

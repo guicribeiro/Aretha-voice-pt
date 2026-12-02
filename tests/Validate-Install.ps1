@@ -64,8 +64,8 @@ try {
   $migrated = Get-Content -LiteralPath (Join-Path $installRoot 'data\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($migrated.model -ne 'base' -or $migrated.engine -ne 'cli' -or $migrated.vad) { throw 'Explicit fallback did not select Base/CLI/VAD-off.' }
   if ($migrated.deliveryMode -ne 'preview' -or $migrated.testSource) { throw 'Migration did not keep preview mode or clear the test source.' }
-  if ($migrated.schemaVersion -ne 2 -or $migrated.language -ne 'pt' -or $migrated.alternateLanguage -ne 'en' -or $migrated.languageHotkey -ne 'alt+ctrl+l') { throw 'Migration did not normalize the supported bilingual preferences.' }
-  if ($migrated.threads -ne 3 -or $migrated.vocabulary -notcontains 'Aretha CI' -or $migrated.vocabulary -notcontains 'pull request') { throw 'Migration did not preserve the custom vocabulary and merge the bilingual defaults.' }
+  if ($migrated.schemaVersion -ne 2 -or $migrated.language -ne 'pt' -or $migrated.alternateLanguage -ne 'en' -or -not $migrated.startInAuto -or $migrated.languageHotkey -ne 'alt+ctrl+l') { throw 'Migration did not enable Auto and preserve the supported bilingual preferences.' }
+  if ($migrated.threads -ne 3 -or $migrated.vocabulary -notcontains 'Aretha CI' -or $migrated.vocabulary -notcontains 'pull request' -or $migrated.vocabulary -notcontains 'landing page') { throw 'Migration did not preserve the custom vocabulary and merge the bilingual defaults.' }
   $backups = Get-ChildItem -LiteralPath (Join-Path $installRoot 'data') -Filter 'config.migrated-*.json' -File
   if (-not $backups) { throw 'Migration did not back up the previous destination config.' }
   if (Test-Path -LiteralPath (Join-Path $startupRoot 'Voice PT.lnk')) { throw 'Migration left the old startup shortcut active.' }

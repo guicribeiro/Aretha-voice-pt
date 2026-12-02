@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 2.3.0-beta.2 — Ditado misto PT-BR e inglês (prévia)
+
+- Inicia no modo Auto com português brasileiro e inglês. Alt+L percorre Auto, Português e English. Cada gravação mantém seu modo e glossário fixos.
+- Usa o mesmo glossário local nos três modos e acrescenta “landing page” aos termos padrão.
+- Atualizações mesclam termos padrão novos com o glossário pessoal e preservam escolha manual explícita.
+- Faz o prompt continuar com termos curtos após uma entrada que excede o orçamento.
+- Testes automatizados cobrem modos, contexto e migração. Benchmark humano de 120 gravações e validação física do microfone seguem pendentes.
+
 ## 2.3.0-beta.1 — Aretha Voice Universal (prévia)
 
 - Renomeia a interface e os caminhos novos para Aretha Voice Universal, mantendo o repositório e o histórico Aretha-voice-pt.

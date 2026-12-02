@@ -1,5 +1,5 @@
 {
-  "appVersion": "2.3.0-beta.1",
+  "appVersion": "2.3.0-beta.2",
   "whisperCpp": {
     "version": "b5907",
     "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",

@@ -357,6 +357,14 @@ function Merge-Vocabulary($Defaults, $Legacy) {
   return ,@($result.ToArray())
 }
 
+function Normalize-AutoPreference($Value, [bool]$Default = $true) {
+  if ($Value -is [bool]) { return $Value }
+  if ($null -eq $Value) { return $Default }
+  $parsed = $false
+  if ([bool]::TryParse([string]$Value, [ref]$parsed)) { return $parsed }
+  return $Default
+}
+
 try {
   if ([Environment]::Is64BitOperatingSystem -eq $false) { throw 'Aretha Voice Universal requires Windows x64.' }
   if ($MigrateLegacy) {
@@ -486,11 +494,12 @@ try {
   if ($MigrateLegacy) {
     $newConfig = Get-Content -LiteralPath (Join-Path $packageRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $UseDefaultProfile) {
-        foreach ($key in @('device', 'language', 'alternateLanguage', 'languageHotkey', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
+        foreach ($key in @('device', 'language', 'alternateLanguage', 'startInAuto', 'languageHotkey', 'model', 'threads', 'maxSeconds', 'minSeconds', 'recordHotkey', 'cancelHotkey', 'engine', 'serverPort', 'vad', 'silenceGate', 'restoreClipboard', 'audioFilter', 'warmup', 'keepRecordings')) {
         if ($null -ne $legacyConfig.$key) { $newConfig | Add-Member -NotePropertyName $key -NotePropertyValue $legacyConfig.$key -Force }
       }
         $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'
         $newConfig.alternateLanguage = Normalize-LanguagePreference ([string]$newConfig.alternateLanguage) 'en'
+        $newConfig.startInAuto = Normalize-AutoPreference $newConfig.startInAuto $true
         if ($newConfig.alternateLanguage -eq $newConfig.language) {
           $newConfig.alternateLanguage = if ($newConfig.language -eq 'pt') { 'en' } else { 'pt' }
         }
@@ -519,6 +528,7 @@ try {
       }
       $newConfig.language = Normalize-LanguagePreference ([string]$newConfig.language) 'pt'
       $newConfig.alternateLanguage = Normalize-LanguagePreference ([string]$newConfig.alternateLanguage) 'en'
+      $newConfig.startInAuto = Normalize-AutoPreference $newConfig.startInAuto $true
       if ($newConfig.alternateLanguage -eq $newConfig.language) {
         $newConfig.alternateLanguage = if ($newConfig.language -eq 'pt') { 'en' } else { 'pt' }
       }
@@ -538,6 +548,25 @@ try {
   } elseif (-not (Test-Path -LiteralPath $configPath)) {
     Copy-Item -LiteralPath (Join-Path $packageRoot 'config.example.json') -Destination $configPath
     $createdConfig = $true
+  } else {
+    $existingConfig = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $defaultConfig = Get-Content -LiteralPath (Join-Path $packageRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $mergedVocabulary = Merge-Vocabulary $defaultConfig.vocabulary $existingConfig.vocabulary
+    $currentVocabulary = @($existingConfig.vocabulary | ForEach-Object { [string]$_ })
+    $mergedVocabularyText = [string]::Join([char]0, [string[]]$mergedVocabulary)
+    $currentVocabularyText = [string]::Join([char]0, [string[]]$currentVocabulary)
+    $startInAutoExists = $existingConfig.PSObject.Properties.Name -contains 'startInAuto'
+    $normalizedStartInAuto = Normalize-AutoPreference $existingConfig.startInAuto ([bool]$defaultConfig.startInAuto)
+    if (-not $startInAutoExists -or $normalizedStartInAuto -ne [bool]$existingConfig.startInAuto -or $mergedVocabularyText -cne $currentVocabularyText) {
+      if (-not $startInAutoExists) { $existingConfig | Add-Member -NotePropertyName startInAuto -NotePropertyValue $normalizedStartInAuto }
+      else { $existingConfig.startInAuto = $normalizedStartInAuto }
+      $existingConfig.vocabulary = $mergedVocabulary
+      $configBackupPath = $configPath + '.pre-universal-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
+      Copy-Item -LiteralPath $configPath -Destination $configBackupPath
+      $updatedConfigPath = $configPath + '.new'
+      $existingConfig | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $updatedConfigPath -Encoding UTF8
+      Move-Item -LiteralPath $updatedConfigPath -Destination $configPath -Force
+    }
   }
 
   $active = @{ version = $version; versionPath = $versionRoot; dataPath = $dataRoot }
