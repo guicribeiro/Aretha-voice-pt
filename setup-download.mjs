@@ -42,7 +42,7 @@ for (const artifact of artifacts) {
   console.log(`DOWNLOADING ${artifact.name}`);
   const response = await fetch(artifact.url, {
     signal: AbortSignal.timeout(900000),
-    headers: { "User-Agent": "opencode-voice-pt-setup/1.0" },
+    headers: { "User-Agent": "aretha-voice-universal-setup/1.0" },
   });
   if (!response.ok || !response.body) throw new Error(`HTTP ${response.status} for ${artifact.name}`);
   await pipeline(Readable.fromWeb(response.body), createWriteStream(partial, { flags: "wx", mode: 0o600 }));

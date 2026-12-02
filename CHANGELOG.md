@@ -1,15 +1,15 @@
 # Histórico de versões
 
-## 2.2.0-beta.2 (Windows, pré-lançamento)
+## 2.3.0-beta.1 — Aretha Voice Universal (prévia)
 
-- Adiciona instalador PowerShell com verificação de integridade, staging, teste local do Whisper, rollback e migração opcional.
-- Melhora a seleção do microfone, revisão da transcrição, cancelamento e proteção dos arquivos de configuração.
-- Adiciona validação de fonte e cenários de integração Windows.
-- Limites: migração de uma instalação pessoal, instalação Windows 11 limpa e teste com microfone físico ainda sem aceite manual.
+- Renomeia a interface e os caminhos novos para Aretha Voice Universal, mantendo o repositório e o histórico Aretha-voice-pt.
+- Mantém PT-BR como modo inicial e adiciona inglês via Alt+L; cada gravação conserva o idioma e o glossário escolhidos.
+- Envia idioma e glossário às rotas locais do Whisper.cpp, tanto pelo servidor como pelo executável CLI.
+- Versiona a configuração e migra preferências, glossário e atalhos reconhecidos.
+- Detecta a instalação OpenCode antiga que inicia global-voice.ps1 diretamente, sem active.json, e tenta transferir o listener com verificações de executável, processo pai e recuperação.
+- Separa dados, atalhos e mutex da nova instalação; preserva a pasta antiga e cria cópias reversíveis de configuração e atalho.
+- A validação automatizada de código passou. Instalação limpa, migração real, microfone físico e benchmark de fala ainda estão pendentes; esta prévia não é um lançamento estável.
 
-## 0.1.0-alpha.1 (macOS/Linux, protótipo de código-fonte)
+## Histórico anterior
 
-- Adiciona aplicativo Electron com captura FFmpeg e inferência Whisper local.
-- Adiciona revisão por padrão, atalhos globais e fallback manual para Wayland.
-- Corrige a emissão do arquivo de transcrição, a validação do áudio, o cancelamento e a limpeza de sessões.
-- Limites: sem instaladores, assinatura ou testes em Mac/Linux reais. Não usar como release estável.
+A base veio de uma prévia Windows e de protótipos Electron para macOS/Linux e reconhecimento em inglês. Os relatórios permanecem em platforms/ como evidência das pendências por sistema.

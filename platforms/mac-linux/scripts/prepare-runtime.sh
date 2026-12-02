@@ -7,7 +7,7 @@ readonly MODEL_SHA256="60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345
 
 case "$(uname -s)" in
   Darwin)
-    RUNTIME_ROOT="$HOME/Library/Application Support/Aretha Voice PT/runtime"
+    RUNTIME_ROOT="$HOME/Library/Application Support/Aretha Voice Universal/runtime"
     HASH_COMMAND=(shasum -a 256)
     if ! command -v ffmpeg >/dev/null 2>&1; then
       echo "FFmpeg não encontrado. Instale as dependências com: brew install ffmpeg cmake git" >&2
@@ -86,4 +86,4 @@ if [[ "$MODEL_VALID" != true ]]; then
 fi
 
 echo "Runtime instalado em: $RUNTIME_ROOT"
-echo "Abra o protótipo Aretha Voice PT e selecione seu microfone."
+echo "Abra o protótipo Aretha Voice Universal e selecione seu microfone."

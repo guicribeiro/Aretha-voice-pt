@@ -1,10 +1,12 @@
 #requires -version 5.1
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$testRoot = Join-Path $env:TEMP ('voice-pt-install-ci-' + [guid]::NewGuid().ToString('N'))
+$testRoot = Join-Path $env:TEMP ('aretha-voice-universal-install-ci-' + [guid]::NewGuid().ToString('N'))
 $installRoot = Join-Path $testRoot 'install'
 $legacyRoot = Join-Path $testRoot 'legacy'
-$launcher = Join-Path $installRoot 'voice-pt.ps1'
+$legacyInstallRoot = Join-Path $testRoot 'legacy-install'
+$startupRoot = Join-Path $testRoot 'startup'
+$launcher = Join-Path $installRoot 'aretha-voice-universal.ps1'
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 function Assert-Doctor([string]$ExpectedState) {
@@ -18,15 +20,17 @@ function Assert-Doctor([string]$ExpectedState) {
 }
 
 try {
-  $null = New-Item -ItemType Directory -Path $testRoot, $legacyRoot -Force
-  & (Join-Path $projectRoot 'install.ps1') -InstallRoot $installRoot -LegacyRoot $legacyRoot
+  $null = New-Item -ItemType Directory -Path $testRoot, $legacyRoot, $legacyInstallRoot, $startupRoot -Force
+  & (Join-Path $projectRoot 'install.ps1') -InstallRoot $installRoot -LegacyRoot $legacyRoot -LegacyInstallRoot $legacyInstallRoot -StartupFolder $startupRoot
   if (-not (Test-Path -LiteralPath (Join-Path $installRoot 'active.json') -PathType Leaf)) { throw 'Clean install did not create active.json.' }
   $initialDoctor = Assert-Doctor 'stopped'
   if ($initialDoctor -match 'model=missing|whisper=missing|ffmpeg=missing') { throw 'Clean install did not provide the required components.' }
 
   $legacyConfig = @{
     device = 'auto'
-    language = 'pt'
+    language = 'pt_BR'
+    alternateLanguage = 'en-US'
+    languageHotkey = 'ctrl+alt+l'
     model = 'small-q5_1'
     threads = 3
     maxSeconds = 90
@@ -36,7 +40,7 @@ try {
     engine = 'server'
     serverPort = 18091
     vad = $true
-    vocabulary = @('Voice PT CI')
+    vocabulary = @('Aretha CI', 'GitHub')
     silenceGate = $true
     restoreClipboard = $false
     deliveryMode = 'paste'
@@ -47,25 +51,39 @@ try {
     testSource = 'must-not-be-imported.wav'
   }
   $legacyConfig | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $legacyRoot 'config.json') -Encoding UTF8
-  & (Join-Path $projectRoot 'install.ps1') -InstallRoot $installRoot -LegacyRoot $legacyRoot -MigrateLegacy -UseDefaultProfile
+  $legacyLauncher = Join-Path $legacyRoot 'global-voice.ps1'
+  Set-Content -LiteralPath $legacyLauncher -Value '# isolated migration fixture' -Encoding UTF8
+  Set-Content -LiteralPath (Join-Path $legacyRoot 'start-voice.ps1') -Value '# isolated legacy startup fixture' -Encoding UTF8
+  $shell = New-Object -ComObject WScript.Shell
+  $legacyShortcut = $shell.CreateShortcut((Join-Path $startupRoot 'Voice PT.lnk'))
+  $legacyShortcut.TargetPath = $powershell
+  $legacyShortcut.Arguments = '-NoProfile -WindowStyle Hidden -File "' + $legacyLauncher + '" start'
+  $legacyShortcut.WorkingDirectory = $legacyRoot
+  $legacyShortcut.Save()
+  & (Join-Path $projectRoot 'install.ps1') -InstallRoot $installRoot -LegacyRoot $legacyRoot -LegacyInstallRoot $legacyInstallRoot -StartupFolder $startupRoot -MigrateLegacy -UseDefaultProfile
   $migrated = Get-Content -LiteralPath (Join-Path $installRoot 'data\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($migrated.model -ne 'base' -or $migrated.engine -ne 'cli' -or $migrated.vad) { throw 'Explicit fallback did not select Base/CLI/VAD-off.' }
   if ($migrated.deliveryMode -ne 'preview' -or $migrated.testSource) { throw 'Migration did not keep preview mode or clear the test source.' }
-  if ($migrated.threads -ne 3 -or $migrated.vocabulary -notcontains 'Voice PT CI') { throw 'Migration did not preserve supported preferences.' }
+  if ($migrated.schemaVersion -ne 2 -or $migrated.language -ne 'pt' -or $migrated.alternateLanguage -ne 'en' -or $migrated.languageHotkey -ne 'alt+ctrl+l') { throw 'Migration did not normalize the supported bilingual preferences.' }
+  if ($migrated.threads -ne 3 -or $migrated.vocabulary -notcontains 'Aretha CI' -or $migrated.vocabulary -notcontains 'pull request') { throw 'Migration did not preserve the custom vocabulary and merge the bilingual defaults.' }
   $backups = Get-ChildItem -LiteralPath (Join-Path $installRoot 'data') -Filter 'config.migrated-*.json' -File
   if (-not $backups) { throw 'Migration did not back up the previous destination config.' }
+  if (Test-Path -LiteralPath (Join-Path $startupRoot 'Voice PT.lnk')) { throw 'Migration left the old startup shortcut active.' }
+  if (-not (Test-Path -LiteralPath (Join-Path $startupRoot 'Voice PT.lnk.migrated'))) { throw 'Migration did not preserve a reversible copy of the old startup shortcut.' }
+  if (-not (Test-Path -LiteralPath (Join-Path $startupRoot 'Aretha Voice Universal.lnk'))) { throw 'Migration did not carry the existing startup preference to the new launcher.' }
+  if (Test-Path -LiteralPath (Join-Path $legacyInstallRoot 'active.json')) { throw 'The direct legacy-root migration fixture unexpectedly required active.json.' }
   $null = Assert-Doctor 'stopped'
 
   & $powershell -NoProfile -ExecutionPolicy Bypass -File $launcher uninstall
   if (Test-Path -LiteralPath (Join-Path $installRoot 'active.json')) { throw 'Uninstall left active.json behind.' }
   if (-not (Test-Path -LiteralPath (Join-Path $installRoot 'data\config.json'))) { throw 'Uninstall did not preserve user config.' }
   if (-not (Test-Path -LiteralPath (Join-Path $installRoot 'data\ggml-base.bin'))) { throw 'Uninstall did not preserve the model.' }
-  Write-Output 'PASS: clean install, pinned downloads, DirectShow check, local Whisper inference, explicit profile migration, doctor, and data-preserving uninstall.'
+  Write-Output 'PASS: clean install, pinned downloads, DirectShow check, local Whisper inference, profile and startup migration, doctor, and data-preserving uninstall.'
 } finally {
   if (Test-Path -LiteralPath $testRoot) {
     $tempPrefix = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
-    if (-not $resolvedRoot.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or (Split-Path -Leaf $resolvedRoot) -notlike 'voice-pt-install-ci-*') {
+    if (-not $resolvedRoot.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase) -or (Split-Path -Leaf $resolvedRoot) -notlike 'aretha-voice-universal-install-ci-*') {
       throw 'Safety check failed; test fixture was not removed.'
     }
     Remove-Item -LiteralPath $resolvedRoot -Recurse -Force

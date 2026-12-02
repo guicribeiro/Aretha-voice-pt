@@ -1,43 +1,46 @@
-# Windows: instalação e recuperação
+# Windows: instalar e recuperar a Aretha Voice Universal
 
-## Instalar
+## Instalação
 
-Abra o PowerShell na pasta extraída do repositório e execute:
+Abra o PowerShell na pasta do projeto e execute:
 
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\install.ps1
-```
+    Set-ExecutionPolicy -Scope Process Bypass
+    .\install.ps1
 
-O instalador verifica os hashes SHA-256 em `dependencies.json`, prepara a versão em uma pasta de staging, testa FFmpeg/Whisper com WAV silencioso e só então ativa a instalação em `%LOCALAPPDATA%\Voice-PT`. Não precisa de administrador. A instalação limpa usa Whisper Base, CLI, VAD desligado e prévia. O início automático fica desativado até `-StartWithWindows`.
+O instalador fixa as dependências em dependencies.json, valida seus hashes, monta a versão em uma pasta temporária, executa uma validação local do Whisper e só então atualiza o caminho ativo. O diretório padrão é %LOCALAPPDATA%\Aretha Voice Universal. A configuração inicial usa revisão manual e não ativa a inicialização automática pelo Windows.
 
-## Migrar a instalação antiga
+## Migrar do perfil anterior
 
-```powershell
-.\install.ps1 -MigrateLegacy
-```
+    .\install.ps1 -MigrateLegacy
 
-A origem padrão é `%USERPROFILE%\.local\share\voice-opencode`. O instalador tenta preservar idioma, atalhos, tempos, vocabulário, microfone e opções de inferência compatíveis. A cópia antiga não é removida. O arquivo de configuração existente no destino recebe backup. Se o perfil antigo depender de modelo/VAD não suportado, confira as opções do instalador antes de usar `-UseDefaultProfile`.
+A origem padrão permanece em %USERPROFILE%\.local\share\voice-opencode. O instalador reconhece tanto a instalação antiga que inicia global-voice.ps1 diretamente e não possui active.json, quanto a estrutura mais recente que já usa active.json. Também reconhece a instalação anterior em %LOCALAPPDATA%\Voice-PT.
 
-Esta migração ainda não foi confirmada nesta instalação real. Faça uma cópia de segurança da pasta antiga antes de executar.
+A migração importa idioma, atalho de troca, microfone, glossário e demais preferências reconhecidas. Regionalizações como pt-BR, pt_BR e en-US são convertidas aos modos suportados. A configuração de destino recebe uma cópia de segurança antes de ser atualizada. O glossário antigo é combinado aos termos técnicos padrão sem remover os termos pessoais válidos.
 
-## Doctor, início e parada
+O instalador só tenta parar a sessão antiga quando identifica um único listener no caminho esperado e confirma o caminho e o processo pai do servidor Whisper. Se detectar outro processo ou mais de um listener, cancela a troca para não encerrar um aplicativo alheio. A pasta de origem não é apagada e continua disponível para retorno.
 
-```powershell
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" doctor
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" start
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" stop
-```
+## Atalhos e idioma
 
-## Rollback e remoção
+- Alt+A inicia e encerra a gravação.
+- Alt+X cancela a operação atual.
+- Alt+L alterna entre português brasileiro e inglês.
 
-```powershell
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" rollback
-& "$env:LOCALAPPDATA\Voice-PT\voice-pt.ps1" uninstall
-```
+Durante uma gravação, idioma e glossário ficam fixos para essa sessão. A próxima gravação usa a escolha mais recente. O modo automático ficará disponível depois de um benchmark com fala real.
 
-Rollback só funciona após uma atualização que tenha versão anterior registrada. A remoção encerra o listener e remove binários do app; dados do usuário permanecem para recuperação.
+## Diagnóstico, rollback e remoção
 
-## Testes e limites
+    & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" doctor
+    & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" start
+    & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" stop
+    & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" rollback
+    & "$env:LOCALAPPDATA\Aretha Voice Universal\aretha-voice-universal.ps1" uninstall
 
-Execute `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1`. O workflow GitHub Actions também valida uma instalação limpa, inferência com silêncio, migração de perfil padrão e desinstalação em Windows Server. Isso não substitui teste no Windows 11 com microfone real. Consulte a PR e o histórico de CI para estado atualizado.
+O rollback usa a versão válida anterior registrada na pasta da aplicação. A remoção encerra somente o listener da Aretha Voice Universal, remove os binários e preserva configurações e modelos.
+
+## QA
+
+A validação de código roda com PowerShell:
+
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Validate-Source.ps1
+
+A aceitação de uma versão distribuível exige instalação limpa, migração em ambiente de teste, rollback, uso offline e fala PT-BR, EN e mista com microfone real. Os testes automatizados não substituem o aceite em uma sessão física do Windows 11.

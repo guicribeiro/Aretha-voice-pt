@@ -1,7 +1,7 @@
 {
-  "name": "aretha-voice-pt",
+  "name": "aretha-voice-universal",
   "private": true,
-  "description": "Ditado local em português para macOS e Linux",
+  "description": "Ditado local para desktop; este protótipo macOS/Linux continua em português",
   "main": "src/main.js",
   "author": "Aretha",
   "license": "MIT",
@@ -19,7 +19,7 @@
   },
   "build": {
     "appId": "com.aretha.voicept",
-    "productName": "Aretha Voice PT",
+    "productName": "Aretha Voice Universal",
     "directories": {
       "output": "release"
     },
@@ -34,8 +34,8 @@
       ],
       "category": "public.app-category.productivity",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Aretha Voice PT usa o microfone para transcrever sua fala localmente.",
-        "NSAppleEventsUsageDescription": "Aretha Voice PT pode enviar o atalho de colar para inserir a transcrição no aplicativo ativo."
+        "NSMicrophoneUsageDescription": "Aretha Voice Universal usa o microfone para transcrever sua fala localmente.",
+        "NSAppleEventsUsageDescription": "Aretha Voice Universal pode enviar o atalho de colar para inserir a transcrição no aplicativo ativo."
       }
     },
     "linux": {
@@ -47,7 +47,7 @@
       "syncDesktopName": true,
       "desktop": {
         "entry": {
-          "Name": "Aretha Voice PT",
+          "Name": "Aretha Voice Universal",
           "Comment": "Ditado local em português brasileiro",
           "StartupWMClass": "com.aretha.voicept"
         }

@@ -1,13 +1,14 @@
-﻿#requires -version 5.1
+#requires -version 5.1
 <#
-  Voice PT - ditado local global para Windows.
-  Alt+A inicia/para a gravacao. Alt+X cancela.
+  Aretha Voice Universal - ditado local global para Windows.
+  Alt+A inicia/para. Alt+X cancela. Alt+L alterna PT/EN.
   Todo o audio e a transcricao ficam na maquina (ffmpeg + whisper.cpp).
   Nada de audio ou texto transcrito vai para o log.
   Version is read from the adjacent install metadata.
 #>
 param(
   [string]$TranscribeFile,
+  [string]$Language,
   [switch]$ListDevices,
   [switch]$Status,
   [switch]$Stop
@@ -20,9 +21,9 @@ try {
   $instanceBytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($script:base).ToLowerInvariant())
   $instanceId = ([BitConverter]::ToString($instanceHash.ComputeHash($instanceBytes)) -replace '-', '').Substring(0, 16)
 } finally { $instanceHash.Dispose() }
-$script:mutexName = 'Local\VoicePTListener_' + $instanceId
-$script:stopEventName = 'Local\VoicePTStop_' + $instanceId
-$script:readyEventName = 'Local\VoicePTReady_' + $instanceId
+$script:mutexName = 'Local\ArethaVoiceUniversalListener_' + $instanceId
+$script:stopEventName = 'Local\ArethaVoiceUniversalStop_' + $instanceId
+$script:readyEventName = 'Local\ArethaVoiceUniversalReady_' + $instanceId
 
 if ($Stop) {
   try {
@@ -60,7 +61,7 @@ public static class VoiceHotkeyWin {
 }
 '@
 
-$script:data        = if ($env:VOICE_PT_DATA_DIR) { $env:VOICE_PT_DATA_DIR } else { $script:base }
+$script:data        = if ($env:ARETHA_VOICE_UNIVERSAL_DATA_DIR) { $env:ARETHA_VOICE_UNIVERSAL_DATA_DIR } else { $script:base }
 $null = New-Item -ItemType Directory -Path $script:data -Force
 $script:ffmpeg      = Join-Path $script:base 'ffmpeg\node_modules\ffmpeg-static\ffmpeg.exe'
 $script:whisper     = Join-Path $script:base 'whisper\Release\whisper-cli.exe'
@@ -82,6 +83,7 @@ foreach ($metadataName in @('version.json', 'dependencies.json')) {
 }
 
 $script:cfg = @{
+  schemaVersion    = 2
   device           = 'auto'
   language         = 'pt'
   model            = 'base'
@@ -90,6 +92,8 @@ $script:cfg = @{
   minSeconds       = 0.7
   recordHotkey     = 'alt+a'
   cancelHotkey     = 'alt+x'
+  languageHotkey   = 'alt+l'
+  alternateLanguage = 'en'
   engine           = 'server'
   serverPort       = 18090
   vad              = $true
@@ -148,7 +152,7 @@ function Write-Log([string]$event) {
 
 function Notify([string]$text) {
   if (-not $script:icon) { return }
-  try { $script:icon.ShowBalloonTip(3000, 'Voice PT', $text, [System.Windows.Forms.ToolTipIcon]::Info) } catch {}
+  try { $script:icon.ShowBalloonTip(3000, 'Aretha Voice Universal', $text, [System.Windows.Forms.ToolTipIcon]::Info) } catch {}
 }
 
 function Play-Ready { try { [System.Media.SystemSounds]::Asterisk.Play() } catch {} }
@@ -185,7 +189,39 @@ if (Test-Path -LiteralPath $script:cfgPath) {
 
 if ($script:cfg.vocabulary -is [string]) { $script:cfg.vocabulary = @($script:cfg.vocabulary) }
 if (-not $script:cfg.vocabulary) { $script:cfg.vocabulary = @() }
-if (-not $script:cfg.language) { $script:cfg.language = 'pt' }
+function Normalize-Language([string]$language) {
+  $normalized = ([string]$language).Trim().ToLowerInvariant().Replace('_', '-')
+  switch ($normalized) {
+    'pt' { return 'pt' }
+    'pt-br' { return 'pt' }
+    'en' { return 'en' }
+    'en-us' { return 'en' }
+    'en-gb' { return 'en' }
+    default { return $null }
+  }
+}
+
+function Get-LanguageLabel([string]$language) {
+  if ($language -eq 'en') { return 'English' }
+  return 'Português do Brasil'
+}
+
+$normalizedLanguage = Normalize-Language ([string]$script:cfg.language)
+if (-not $normalizedLanguage) {
+  $script:cfg.language = 'pt'
+  $script:configError = 'language'
+} else {
+  $script:cfg.language = $normalizedLanguage
+}
+$normalizedAlternateLanguage = Normalize-Language ([string]$script:cfg.alternateLanguage)
+if (-not $normalizedAlternateLanguage -or $normalizedAlternateLanguage -eq $script:cfg.language) {
+  $script:cfg.alternateLanguage = if ($script:cfg.language -eq 'pt') { 'en' } else { 'pt' }
+} else {
+  $script:cfg.alternateLanguage = $normalizedAlternateLanguage
+}
+$script:activeLanguage = [string]$script:cfg.language
+$script:sessionLanguage = $script:activeLanguage
+$script:sessionPrompt = ''
 if ($script:cfg.engine -notin @('server', 'cli')) { $script:cfg.engine = 'server' }
 $script:cfg.vad              = To-Bool $script:cfg.vad $true
 $script:cfg.silenceGate      = To-Bool $script:cfg.silenceGate $true
@@ -228,26 +264,77 @@ function Resolve-Threads {
   return $t
 }
 
-function Build-Prompt {
+function Build-Prompt([string]$language) {
   $terms = @()
+  $seen = @{}
   foreach ($item in @($script:cfg.vocabulary)) {
-    $value = ([string]$item).Trim() -replace '"', ''
-    if ($value) { $terms += $value }
+    $value = [regex]::Replace(([string]$item).Trim(), '[' + [char]34 + [char]13 + [char]10 + ']', '')
+    if (-not $value -or $seen.ContainsKey($value)) { continue }
+    $seen[$value] = $true
+    $terms += $value
   }
-  if ($terms.Count -eq 0) { return '' }
-  $prompt = 'Portugues do Brasil. Termos: ' + ($terms -join ', ') + '.'
-  if ($prompt.Length -gt 220) { $prompt = $prompt.Substring(0, 220) }
+  $prefix = if ($language -eq 'en') { 'English. Preserve spoken technical terms.' } else { 'Portugues do Brasil. Preserve termos tecnicos em ingles.' }
+  $termsLabel = if ($language -eq 'en') { ' Terms: ' } else { ' Termos: ' }
+  $prompt = $prefix
+  foreach ($term in $terms) {
+    $addition = if ($prompt -eq $prefix) { $termsLabel + $term } else { ', ' + $term }
+    if (($prompt.Length + $addition.Length + 1) -gt 220) { break }
+    $prompt += $addition
+  }
+  if ($prompt -ne $prefix) { $prompt += '.' }
   return $prompt
 }
 
+function ConvertTo-WindowsArgument([string]$value) {
+  $builder = New-Object System.Text.StringBuilder
+  $null = $builder.Append([char]34)
+  $backslashes = 0
+  foreach ($character in $value.ToCharArray()) {
+    if ($character -eq [char]92) {
+      $backslashes++
+      continue
+    }
+    if ($character -eq [char]34) {
+      $null = $builder.Append(([string][char]92 * (($backslashes * 2) + 1)))
+      $null = $builder.Append([char]34)
+      $backslashes = 0
+      continue
+    }
+    if ($backslashes -gt 0) {
+      $null = $builder.Append(([string][char]92 * $backslashes))
+      $backslashes = 0
+    }
+    $null = $builder.Append($character)
+  }
+  if ($backslashes -gt 0) { $null = $builder.Append(([string][char]92 * ($backslashes * 2))) }
+  $null = $builder.Append([char]34)
+  return $builder.ToString()
+}
+
+function Toggle-Language {
+  if ($script:activeLanguage -eq $script:cfg.language) {
+    $script:activeLanguage = [string]$script:cfg.alternateLanguage
+  } else {
+    $script:activeLanguage = [string]$script:cfg.language
+  }
+  $script:prompt = Build-Prompt $script:activeLanguage
+  Write-Log ('language.change active=' + $script:activeLanguage)
+  $languageNotification = if ($script:activeLanguage -eq 'en') { 'Language: ' } else { 'Idioma: ' }
+  Notify ($languageNotification + (Get-LanguageLabel $script:activeLanguage))
+}
+
 function Get-KeySpec([string]$spec) {
-  $parts = ([string]$spec).ToLowerInvariant() -split '\+'
+  $parts = @(([string]$spec).ToLowerInvariant().Split('+') | ForEach-Object { $_.Trim() })
+  if ($parts.Count -lt 2 -or @($parts | Where-Object { -not $_ }).Count -gt 0) { return $null }
+  $modifiers = @($parts | Where-Object { $_ -in @('alt', 'ctrl', 'shift') })
+  if ($modifiers.Count -ne (@($modifiers | Select-Object -Unique)).Count) { return $null }
+  $keys = @($parts | Where-Object { $_ -notin @('alt', 'ctrl', 'shift') })
+  if ($keys.Count -ne 1 -or $modifiers.Count -eq 0) { return $null }
   $flags = 0
-  if ($parts -contains 'alt')   { $flags = $flags -bor 0x0001 }
-  if ($parts -contains 'ctrl')  { $flags = $flags -bor 0x0002 }
-  if ($parts -contains 'shift') { $flags = $flags -bor 0x0004 }
-  $key = $parts | Where-Object { $_ -notin @('alt', 'ctrl', 'shift') } | Select-Object -First 1
-  if (-not $key) { return $null }
+  if ($modifiers -contains 'alt')   { $flags = $flags -bor 0x0001 }
+  if ($modifiers -contains 'ctrl')  { $flags = $flags -bor 0x0002 }
+  if ($modifiers -contains 'shift') { $flags = $flags -bor 0x0004 }
+  $key = [string]$keys[0]
   $vk = 0
   if ($key.Length -eq 1) {
     $vk = [int][char]::ToUpper($key[0])
@@ -414,7 +501,7 @@ function Start-Server {
   if (-not (Test-Path -LiteralPath $script:whisperSrv)) { Write-Log 'server.missing'; return }
   if (-not $script:modelPath) { return }
   $port = Find-FreePort ([int]$script:cfg.serverPort)
-  $argLine = '-m "' + $script:modelPath + '" -t ' + $script:threads + ' -l ' + $script:cfg.language
+  $argLine = '-m "' + $script:modelPath + '" -t ' + $script:threads + ' -l ' + $script:activeLanguage
   if ($script:useVad) { $argLine += ' --vad -vm "' + $script:vadModel + '"' }
   if ($script:prompt) { $argLine += ' --prompt "' + $script:prompt + '"' }
   $argLine += ' --host 127.0.0.1 --port ' + $port
@@ -512,7 +599,9 @@ function Start-Recording {
       return
     }
   }
-  $script:dir = Join-Path $env:TEMP ('voice-opencode-' + [guid]::NewGuid().ToString('N'))
+  $script:sessionLanguage = [string]$script:activeLanguage
+  $script:sessionPrompt = Build-Prompt $script:sessionLanguage
+  $script:dir = Join-Path $env:TEMP ('aretha-voice-universal-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force -Path $script:dir | Out-Null
   $script:wav = Join-Path $script:dir 'recording.wav'
   $script:progress = Join-Path $script:dir 'progress.txt'
@@ -685,7 +774,16 @@ function Start-ServerJob {
     return
   }
   $out = Join-Path $script:dir 'response.json'
-  $argLine = '-s --fail --connect-timeout 5 --max-time 170 -F "file=@' + $script:wav + '" -F "response_format=json" -o "' + $out + '" "http://127.0.0.1:' + $script:serverPort + '/inference"'
+  $arguments = @(
+    '-s', '--fail', '--connect-timeout', '5', '--max-time', '170',
+    '-F', ('file=@' + $script:wav),
+    '-F', 'response_format=json',
+    '--form-string', ('language=' + $script:sessionLanguage),
+    '--form-string', ('prompt=' + $script:sessionPrompt),
+    '-o', $out,
+    ('http://127.0.0.1:' + $script:serverPort + '/inference')
+  )
+  $argLine = (@($arguments | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join ' ')
   try {
     $script:job = Start-Captured $curl $argLine
     $script:jobKind = 'server'
@@ -701,9 +799,10 @@ function Start-ServerJob {
 function Start-CliJob {
   if (-not $script:dir) { Fail-Recording 'no_workdir'; return }
   $outBase = Join-Path $script:dir 'transcript'
-  $argLine = '-m "' + $script:modelPath + '" -f "' + $script:wav + '" -l ' + $script:cfg.language + ' -t ' + $script:threads + ' -nt -np -otxt -of "' + $outBase + '"'
-  if ($script:useVad) { $argLine += ' --vad -vm "' + $script:vadModel + '"' }
-  if ($script:prompt) { $argLine += ' --prompt "' + $script:prompt + '"' }
+  $arguments = @('-m', $script:modelPath, '-f', $script:wav, '-l', $script:sessionLanguage, '-t', [string]$script:threads, '-nt', '-np', '-otxt', '-of', $outBase)
+  if ($script:useVad) { $arguments += @('--vad', '-vm', $script:vadModel) }
+  if ($script:sessionPrompt) { $arguments += @('--prompt', $script:sessionPrompt) }
+  $argLine = (@($arguments | ForEach-Object { ConvertTo-WindowsArgument ([string]$_) }) -join ' ')
   try {
     $script:job = Start-Captured $script:whisper $argLine
     $script:jobKind = 'cli'
@@ -838,7 +937,7 @@ function Paste-Text([string]$text) {
 
 function Show-TranscriptPreview([string]$text) {
   $form = New-Object System.Windows.Forms.Form
-  $form.Text = 'Voice PT - Revise a transcricao'
+  $form.Text = 'Aretha Voice Universal - Revise a transcricao'
   $form.Size = New-Object System.Drawing.Size(560, 320)
   $form.StartPosition = 'CenterScreen'
   $form.TopMost = $true
@@ -877,9 +976,12 @@ function Show-TranscriptPreview([string]$text) {
     }
     $previewMessage = New-Object 'VoiceHotkeyWin+MSG'
     while ([VoiceHotkeyWin]::PeekMessage([ref]$previewMessage, [IntPtr]::Zero, 0x0312, 0x0312, 1)) {
-      if ([int]$previewMessage.wParam.ToUInt64() -eq 2) {
+      $previewHotkeyId = [int]$previewMessage.wParam.ToUInt64()
+      if ($previewHotkeyId -eq 2) {
         $script:previewCancelled = $true
         $shouldClose = $true
+      } elseif ($previewHotkeyId -eq 3) {
+        Toggle-Language
       }
     }
     if ($shouldClose -and -not $form.IsDisposed) { $form.Close() }
@@ -975,7 +1077,7 @@ if (-not $script:modelPath) {
   if (-not $isDiagnostic) { exit 1 }
 }
 $script:threads = Resolve-Threads
-$script:prompt = Build-Prompt
+$script:prompt = Build-Prompt $script:activeLanguage
 $script:useVad = ([bool]$script:cfg.vad) -and (Test-Path -LiteralPath $script:vadModel)
 if ($script:cfg.vad -and -not $script:useVad) { Write-Log 'vad.missing' }
 $script:device = $null
@@ -998,6 +1100,9 @@ if ($Status) {
   if ($script:configError) { Write-Output 'config=invalid defaults=used' } else { Write-Output 'config=valid' }
   Write-Output ('vad=' + $script:useVad)
   Write-Output ('engine=' + $script:cfg.engine)
+  Write-Output ('language=' + $script:activeLanguage)
+  Write-Output ('alternateLanguage=' + $script:cfg.alternateLanguage)
+  Write-Output ('languageHotkey=' + $script:cfg.languageHotkey)
   Write-Output ('device_configured=' + $script:cfg.device)
   $availableDevices = @(Get-AudioDevices)
   if ($availableDevices.Count -eq 0) {
@@ -1033,9 +1138,12 @@ if ($TranscribeFile) {
   Write-Output ('audio_seconds=' + $seconds)
   if ($script:cfg.silenceGate -and -not (Test-HasSpeech $TranscribeFile)) { Write-Output 'speech=false'; exit 0 }
   $outBase = Join-Path $env:TEMP ('voice-test-' + [guid]::NewGuid().ToString('N'))
-  $whisperArgs = @('-m', $script:modelPath, '-f', $TranscribeFile, '-l', $script:cfg.language, '-t', $script:threads, '-nt', '-np', '-otxt', '-of', $outBase)
+  $diagnosticLanguage = if ($Language) { Normalize-Language $Language } else { $script:activeLanguage }
+  if (-not $diagnosticLanguage) { Write-Output 'language=unsupported'; exit 2 }
+  $diagnosticPrompt = Build-Prompt $diagnosticLanguage
+  $whisperArgs = @('-m', $script:modelPath, '-f', $TranscribeFile, '-l', $diagnosticLanguage, '-t', $script:threads, '-nt', '-np', '-otxt', '-of', $outBase)
   if ($script:useVad) { $whisperArgs += @('--vad', '-vm', $script:vadModel) }
-  if ($script:prompt) { $whisperArgs += @('--prompt', $script:prompt) }
+  if ($diagnosticPrompt) { $whisperArgs += @('--prompt', $diagnosticPrompt) }
   & $script:whisper @whisperArgs 2>$null | Out-Null
   $code = $LASTEXITCODE
   $txt = $outBase + '.txt'
@@ -1055,14 +1163,15 @@ if ($TranscribeFile) {
 # ---------------------------------------------------------------------------
 $script:icon = New-Object System.Windows.Forms.NotifyIcon
 $script:icon.Icon = [System.Drawing.SystemIcons]::Information
-$script:icon.Text = 'Voice PT - Alt+A'
+$script:icon.Text = 'Aretha Voice Universal - Alt+A'
 $script:icon.Visible = $true
-if ($script:configError) { Notify 'config.json invalido; usando padroes.' }
+if ($script:configError) { Notify 'config.json invalido ou idioma sem suporte; usando padroes.' }
 
-Write-Log ('start version=' + $script:version + ' model=' + (Split-Path $script:modelPath -Leaf) + ' engine=' + $script:cfg.engine + ' threads=' + $script:threads + ' vad=' + $script:useVad)
+Write-Log ('start version=' + $script:version + ' model=' + (Split-Path $script:modelPath -Leaf) + ' engine=' + $script:cfg.engine + ' threads=' + $script:threads + ' vad=' + $script:useVad + ' language=' + $script:activeLanguage + ' alternate=' + $script:cfg.alternateLanguage)
 
 $rec = Get-KeySpec $script:cfg.recordHotkey
 $cnc = Get-KeySpec $script:cfg.cancelHotkey
+$lng = Get-KeySpec $script:cfg.languageHotkey
 if (-not $rec -or -not $cnc) {
   Write-Log 'config.hotkey.invalid'
   Notify 'Atalho invalido no config.json.'
@@ -1073,7 +1182,12 @@ $okCnc = $false
 if ($okRec) {
   $okCnc = [VoiceHotkeyWin]::RegisterHotKey([IntPtr]::Zero, 2, $cnc.flags, $cnc.vk)
 }
-Write-Log ('registered record=' + $script:cfg.recordHotkey + ':' + $okRec + ' cancel=' + $script:cfg.cancelHotkey + ':' + $okCnc)
+if ($lng -and (($lng.flags -ne $rec.flags -or $lng.vk -ne $rec.vk) -and ($lng.flags -ne $cnc.flags -or $lng.vk -ne $cnc.vk))) {
+  $okLng = [VoiceHotkeyWin]::RegisterHotKey([IntPtr]::Zero, 3, $lng.flags, $lng.vk)
+} else {
+  $okLng = $false
+}
+Write-Log ('registered record=' + $script:cfg.recordHotkey + ':' + $okRec + ' cancel=' + $script:cfg.cancelHotkey + ':' + $okCnc + ' language=' + $script:cfg.languageHotkey + ':' + $okLng)
 if (-not $okRec -or -not $okCnc) {
   if ($okRec) { [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 1) | Out-Null }
   if ($okCnc) { [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 2) | Out-Null }
@@ -1082,6 +1196,7 @@ if (-not $okRec -or -not $okCnc) {
   if ($script:stopSignal) { $script:stopSignal.Dispose() }
   exit 1
 }
+if (-not $okLng) { Notify 'Atalho de idioma indisponivel. Revise languageHotkey no config.json.' }
 try {
   $readySignal = [System.Threading.EventWaitHandle]::OpenExisting($script:readyEventName)
   $readySignal.Set() | Out-Null
@@ -1090,7 +1205,7 @@ try {
 Start-Server
 $script:warmDeadline = (Get-Date).AddSeconds(45)
 
-Get-ChildItem -Path $env:TEMP -Directory -Filter 'voice-opencode-*' -ErrorAction SilentlyContinue | Where-Object {
+Get-ChildItem -Path $env:TEMP -Directory -Filter 'aretha-voice-universal-*' -ErrorAction SilentlyContinue | Where-Object {
   $_.LastWriteTime -lt (Get-Date).AddDays(-1)
 } | ForEach-Object {
   Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
@@ -1112,6 +1227,8 @@ try {
           else { Write-Log ('hotkey.ignored state=' + $script:state) }
         } elseif ($id -eq 2) {
           Cancel-Operation
+        } elseif ($id -eq 3) {
+          Toggle-Language
         }
       }
     }
@@ -1121,6 +1238,7 @@ try {
 } finally {
   [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 1) | Out-Null
   [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 2) | Out-Null
+  [VoiceHotkeyWin]::UnregisterHotKey([IntPtr]::Zero, 3) | Out-Null
   Stop-Server
   Cleanup
   if ($script:stopSignal) { $script:stopSignal.Dispose() }
