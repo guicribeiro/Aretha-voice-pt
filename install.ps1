@@ -365,6 +365,20 @@ function Normalize-AutoPreference($Value, [bool]$Default = $true) {
   return $Default
 }
 
+function Merge-ConfigurationDefaults($Current, $Defaults) {
+  $currentVocabulary = @($Current.vocabulary | ForEach-Object { [string]$_ })
+  $mergedVocabulary = Merge-Vocabulary $Defaults.vocabulary $Current.vocabulary
+  $currentVocabularyText = [string]::Join([char]0, [string[]]$currentVocabulary)
+  $mergedVocabularyText = [string]::Join([char]0, [string[]]$mergedVocabulary)
+  $startInAutoExists = $Current.PSObject.Properties.Name -contains 'startInAuto'
+  $startInAuto = Normalize-AutoPreference $Current.startInAuto ([bool]$Defaults.startInAuto)
+  $changed = (-not $startInAutoExists) -or ($startInAuto -ne [bool]$Current.startInAuto) -or ($mergedVocabularyText -cne $currentVocabularyText)
+  if ($startInAutoExists) { $Current.startInAuto = $startInAuto }
+  else { $Current | Add-Member -NotePropertyName startInAuto -NotePropertyValue $startInAuto }
+  $Current.vocabulary = $mergedVocabulary
+  return [pscustomobject]@{ Config = $Current; Changed = $changed }
+}
+
 try {
   if ([Environment]::Is64BitOperatingSystem -eq $false) { throw 'Aretha Voice Universal requires Windows x64.' }
   if ($MigrateLegacy) {
@@ -551,20 +565,12 @@ try {
   } else {
     $existingConfig = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $defaultConfig = Get-Content -LiteralPath (Join-Path $packageRoot 'config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    $mergedVocabulary = Merge-Vocabulary $defaultConfig.vocabulary $existingConfig.vocabulary
-    $currentVocabulary = @($existingConfig.vocabulary | ForEach-Object { [string]$_ })
-    $mergedVocabularyText = [string]::Join([char]0, [string[]]$mergedVocabulary)
-    $currentVocabularyText = [string]::Join([char]0, [string[]]$currentVocabulary)
-    $startInAutoExists = $existingConfig.PSObject.Properties.Name -contains 'startInAuto'
-    $normalizedStartInAuto = Normalize-AutoPreference $existingConfig.startInAuto ([bool]$defaultConfig.startInAuto)
-    if (-not $startInAutoExists -or $normalizedStartInAuto -ne [bool]$existingConfig.startInAuto -or $mergedVocabularyText -cne $currentVocabularyText) {
-      if (-not $startInAutoExists) { $existingConfig | Add-Member -NotePropertyName startInAuto -NotePropertyValue $normalizedStartInAuto }
-      else { $existingConfig.startInAuto = $normalizedStartInAuto }
-      $existingConfig.vocabulary = $mergedVocabulary
+    $mergeResult = Merge-ConfigurationDefaults $existingConfig $defaultConfig
+    if ($mergeResult.Changed) {
       $configBackupPath = $configPath + '.pre-universal-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
       Copy-Item -LiteralPath $configPath -Destination $configBackupPath
       $updatedConfigPath = $configPath + '.new'
-      $existingConfig | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $updatedConfigPath -Encoding UTF8
+      $mergeResult.Config | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $updatedConfigPath -Encoding UTF8
       Move-Item -LiteralPath $updatedConfigPath -Destination $configPath -Force
     }
   }

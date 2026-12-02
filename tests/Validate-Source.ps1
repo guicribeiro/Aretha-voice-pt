@@ -201,7 +201,7 @@ $installerAst = [System.Management.Automation.Language.Parser]::ParseInput($inst
 $integrityFunctions = $installerAst.FindAll({
   param($node)
   $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-  $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles', 'Save-JsonAtomic', 'Normalize-LanguagePreference', 'Normalize-AutoPreference', 'Get-HotkeyIdentity', 'Normalize-HotkeyPreference', 'Merge-Vocabulary', 'Get-LegacyListenerInstanceId', 'Test-LegacyListenerRunning')
+  $node.Name -in @('Get-PayloadFileHashes', 'Test-InstallFiles', 'Save-JsonAtomic', 'Normalize-LanguagePreference', 'Normalize-AutoPreference', 'Get-HotkeyIdentity', 'Normalize-HotkeyPreference', 'Merge-Vocabulary', 'Merge-ConfigurationDefaults', 'Get-LegacyListenerInstanceId', 'Test-LegacyListenerRunning')
 }, $true)
 foreach ($functionAst in $integrityFunctions) { Invoke-Expression $functionAst.Extent.Text }
 if ((Normalize-LanguagePreference 'pt-BR' 'pt') -ne 'pt' -or (Normalize-LanguagePreference 'en_GB' 'pt') -ne 'en') { throw 'Installer migration must normalize language-region codes.' }
@@ -212,6 +212,13 @@ if ($mergedVocabulary.Count -ne 3 -or $mergedVocabulary -notcontains 'Renata') {
 $mergedExistingVocabulary = Merge-Vocabulary @('landing page', 'GitHub') @('GitHub', 'Renata')
 if ($mergedExistingVocabulary.Count -ne 3 -or $mergedExistingVocabulary[0] -ne 'landing page' -or $mergedExistingVocabulary -notcontains 'Renata') { throw 'Installer updates must add the shared defaults and preserve personal glossary terms.' }
 if ((Normalize-AutoPreference $false $true) -ne $false -or (Normalize-AutoPreference 'false' $true) -ne $false) { throw 'Installer must preserve an explicit manual-language startup choice.' }
+$existingConfig = [pscustomobject]@{ language = 'en'; vocabulary = @('GitHub', 'My Term') }
+$defaultConfig = [pscustomobject]@{ startInAuto = $true; vocabulary = @('landing page', 'GitHub') }
+$upgradeResult = Merge-ConfigurationDefaults $existingConfig $defaultConfig
+if (-not $upgradeResult.Changed -or -not $existingConfig.startInAuto -or $existingConfig.vocabulary -notcontains 'landing page' -or $existingConfig.vocabulary -notcontains 'My Term') { throw 'Universal upgrades must enable Auto and merge new glossary terms without removing personal terms.' }
+$manualConfig = [pscustomobject]@{ language = 'en'; startInAuto = $false; vocabulary = @('My Term') }
+$manualResult = Merge-ConfigurationDefaults $manualConfig $defaultConfig
+if (-not $manualResult.Changed -or $manualConfig.startInAuto -or $manualConfig.vocabulary -notcontains 'landing page') { throw 'Universal upgrades must preserve manual startup selection while merging defaults.' }
 $legacyInstancePath = Join-Path $env:TEMP ('aretha-voice-universal-legacy-' + [guid]::NewGuid().ToString('N'))
 if ((Get-LegacyListenerInstanceId $legacyInstancePath) -notmatch '^[A-F0-9]{16}$') { throw 'Legacy listener path identifiers must remain deterministic.' }
 foreach ($expected in @('StartupFolder', 'LegacyInstallRoot', "`$legacyStartupPath + '.migrated'", "Join-Path `$LegacyRoot 'global-voice.ps1'", 'Local\VoicePTListener', 'Get-CimInstance Win32_Process', 'Multiple or unrecognized legacy listeners are present', 'Stop-LegacyListener ([string]$legacyActive.versionPath)', 'if ($listenerWasRunning -or $legacyListenerWasRunning)')) {
